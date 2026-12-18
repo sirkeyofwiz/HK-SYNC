@@ -523,6 +523,9 @@ button.report-line:hover strong { color: var(--accent); }
 .task-view h2 { margin: 0; }
 .task-facts, .report-facts, .line-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
 .task-facts span, .report-facts span, .line-facts span { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.task-facts span, .report-facts span, .line-facts span { min-width: 0; }
+.task-facts b, .report-facts b, .line-facts b { overflow-wrap: anywhere; }
+.line-facts.handover-facts { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px 20px; }
 .task-facts small, .report-facts small, .line-facts small { color: var(--slate); font-size: 11px; font-weight: 700; }
 .task-view .task-actions { flex-wrap: wrap; }
 .report-summary { margin-bottom: 18px; }
