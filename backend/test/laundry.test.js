@@ -76,17 +76,19 @@ test('from the room to the laundry and back: every step keeps who and when', asy
   assert.equal(received.body.bag.receivedByName, 'Lulu Laundry');
   assert.equal(Date.parse(received.body.bag.dueAt) - Date.parse(received.body.bag.receivedAt), 24 * 60 * 60 * 1000, 'Standard is due back in 24 hours');
   assert.equal((await server.call('POST', `/api/laundry/bags/${id}/step`, { token: laundry.token, body: { to: 'received' } })).status, 409, 'no going back a step');
-  assert.equal((await server.call('POST', `/api/laundry/bags/${id}/step`, { token: laundry.token, body: { to: 'out' } })).status, 400, 'handing out needs the housekeeper');
+  assert.equal((await server.call('POST', `/api/laundry/bags/${id}/step`, { token: laundry.token, body: { to: 'sent' } })).status, 400, 'sending it to the room needs the housekeeper');
   await server.call('POST', `/api/laundry/bags/${id}/step`, { token: laundry.token, body: { to: 'ready' } });
   assert.ok((await alerts(supervisor)).some((alert) => /^Standard bag ready · Room 214/.test(alert.title)), 'supervisors are told when a bag is ready');
   assert.ok(!(await alerts(laundry)).some((alert) => /bag ready/.test(alert.title)), 'not the person who marked it ready');
-  const out = await server.call('POST', `/api/laundry/bags/${id}/step`, { token: laundry2.token, body: { to: 'out', hkName: 'Mwanaidi Ally' } });
-  assert.equal(out.body.bag.handedOutByName, 'Neema Laundry');
-  assert.equal(out.body.bag.deliveredBy, 'Mwanaidi Ally');
-  const back = await server.call('POST', `/api/laundry/bags/${id}/step`, { token: supervisor.token, body: { to: 'returned' } });
-  assert.equal(back.body.bag.status, 'returned');
+  const back = await server.call('POST', `/api/laundry/bags/${id}/step`, { token: laundry2.token, body: { to: 'sent', hkName: 'Mwanaidi Ally' } });
+  assert.equal(back.body.bag.handedOutByName, 'Neema Laundry');
+  assert.equal(back.body.bag.deliveredBy, 'Mwanaidi Ally');
+  assert.equal(back.body.bag.status, 'returned', 'giving it to the housekeeper finishes the bag');
+  assert.equal(back.body.bag.statusLabel, 'Sent to room with housekeeper');
+  assert.ok(back.body.bag.returnedAt);
+  assert.equal((await server.call('POST', `/api/laundry/bags/${id}/step`, { token: supervisor.token, body: { to: 'returned' } })).status, 409, 'nothing left to press');
   assert.deepEqual(back.body.bag.history.map((row) => [row.step, row.byName, row.hkName || '']), [
-    ['collected', 'Sam Supervisor', 'Asha Juma'], ['received', 'Lulu Laundry', ''], ['ready', 'Lulu Laundry', ''], ['out', 'Neema Laundry', 'Mwanaidi Ally'], ['returned', 'Sam Supervisor', '']
+    ['collected', 'Sam Supervisor', 'Asha Juma'], ['received', 'Lulu Laundry', ''], ['ready', 'Lulu Laundry', ''], ['sent', 'Neema Laundry', 'Mwanaidi Ally']
   ]);
 });
 
@@ -109,6 +111,13 @@ test('Express: due in 4 hours, reminders keep coming to laundry staff and superv
   await wait(1200);
   assert.equal((await reminders(laundry)).length, count, 'no more reminders once it is back with the guest');
   assert.equal((await reminders(laundry)).filter((alert) => !alert.readAt).length, 0);
+});
+
+test('a page opened before the last two steps were joined still finishes a bag with its "Hand to housekeeper" button', async () => {
+  const { id } = (await server.call('POST', '/api/laundry/bags', { token: laundry.token, body: bag({ room: '606', stage: 'received' }) })).body.bag;
+  const sent = (await server.call('POST', `/api/laundry/bags/${id}/step`, { token: laundry.token, body: { to: 'out', hkName: 'Asha Juma' } })).body.bag;
+  assert.equal(sent.status, 'returned');
+  assert.deepEqual(sent.history.map((row) => row.step), ['collected', 'received', 'sent']);
 });
 
 test('the menu number counts only bags at the laundry, for everyone on Guest laundry', async () => {
@@ -167,10 +176,10 @@ test('a new bag and every step alert laundry staff, supervisors and managers, ne
 
   const id = (await server.call('POST', '/api/laundry/bags', { token: supervisor.token, body: bag({ room: '707' }) })).body.bag.id;
   assert.deepEqual(await inBody(), { laundry: 1, laundry2: 1, supervisor: 0, manager: 1, driver: 0 }, 'new bag: managers told too, not the supervisor who logged it');
-  for (const [to, by, body] of [['received', laundry, {}], ['washing', laundry, {}], ['ready', laundry, {}], ['out', laundry2, { hkName: 'Asha Juma' }], ['returned', supervisor, {}]]) {
+  for (const [to, by, body] of [['received', laundry, {}], ['washing', laundry, {}], ['ready', laundry, {}], ['sent', laundry2, { hkName: 'Asha Juma' }]]) {
     await server.call('POST', `/api/laundry/bags/${id}/step`, { token: by.token, body: { to, ...body } });
     const now = await about('707');
-    const word = to === 'out' ? 'out for delivery' : to;
+    const word = to === 'sent' ? 'sent to the room' : to;
     assert.equal((await inBody()).laundry2, 0, 'the first alert (new bag) is gone once the bag moves');
     assert.equal(now.driver.length, 0, `${to}: drivers never`);
     for (const [name, who] of Object.entries({ laundry, laundry2, supervisor, manager: null })) {
@@ -178,5 +187,5 @@ test('a new bag and every step alert laundry staff, supervisors and managers, ne
       if (who !== by) assert.ok(now[name][0].startsWith(`Standard bag ${word}`), `${to}: ${name}`);
     }
   }
-  assert.match((await titles({ token: manager }))[0], /^Standard bag returned · Room 707/);
+  assert.match((await titles({ token: manager }))[0], /^Standard bag sent to the room · Room 707/);
 });
