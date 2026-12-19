@@ -86,11 +86,15 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
   const managers = () => users().filter((user) => user.active !== false && MANAGER_ROLES.includes(user.role));
   // Everyone on Guest laundry: told about new bags and every step.
   const everyone = () => users().filter((user) => user.active !== false && LAUNDRY_ROLES.includes(user.role));
+  const OVERDUE_TITLE = 'Laundry overdue';
   const STEP_TITLES = { received: 'received', washing: 'washing', ready: 'ready', out: 'out for delivery', returned: 'returned' };
   const bagTitle = (bag) => `Room ${bag.room} · bag ${bag.number}`;
   const link = (bag) => ({ page: 'laundry', id: bag.id });
   const isReminder = (bag) => (notification) => notification.type === 'laundry_reminder' && notification.link?.id === bag.id;
   const clearReminders = (bag) => { for (const user of recipients()) clearNotifications(user.id, isReminder(bag)); };
+
+  // Only a bag's latest step stays in the bell. "Overdue" stays until the bag is back with the guest (or deleted).
+  const clearSteps = (bag, finished) => { for (const user of everyone()) clearNotifications(user.id, (entry) => entry.type === 'laundry' && entry.link?.id === bag.id && (finished || !entry.title.startsWith(OVERDUE_TITLE))); };
 
   function receive(bag, user, at) {
     bag.receivedAt = at;
@@ -171,6 +175,7 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
     bag.status = to;
     bag.history.push({ step: to, at, byId: user.id, byName: user.name, ...(to === 'out' ? { hkName } : {}), ...(clean(req.body?.note, 200) ? { note: clean(req.body.note, 200) } : {}) });
     saveBag(bag);
+    clearSteps(bag, to === 'returned');
     // Every step tells everyone on Guest laundry (not the person who did it).
     const express = bag.speed === 'express';
     const due = to === 'returned' ? '' : ` · due back ${dueText(bag.dueAt)}`;
@@ -214,6 +219,7 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
     if (!MANAGER_ROLES.includes(req.laundryUser.role) && !own) return res.status(403).json({ message: 'Only a manager can delete a bag once the laundry has it.' });
     bag.voided = true; bag.voidedAt = iso(); bag.voidedById = req.laundryUser.id;
     clearReminders(bag);
+    clearSteps(bag, true);
     saveBag(bag);
     return res.json({ ok: true });
   });
@@ -246,7 +252,7 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
       if (overdue && !bag.overdueAlertedAt) {
         bag.overdueAlertedAt = new Date(time).toISOString();
         save('laundry_bags', bag);
-        for (const manager of managers()) notify(manager.id, { type: 'laundry', urgent: bag.speed === 'express', title: `Laundry overdue · ${bagTitle(bag)}`, body: `${LAUNDRY_SPEEDS[bag.speed]} · ${STEP_LABELS[bag.status]} · was due ${dueText(bag.dueAt)}`, link: link(bag) });
+        for (const manager of managers()) notify(manager.id, { type: 'laundry', urgent: bag.speed === 'express', title: `${OVERDUE_TITLE} · ${bagTitle(bag)}`, body: `${LAUNDRY_SPEEDS[bag.speed]} · ${STEP_LABELS[bag.status]} · was due ${dueText(bag.dueAt)}`, link: link(bag) });
       }
       if (time - (Date.parse(bag.remindedAt || bag.receivedAt) || 0) < remindEvery[bag.speed]) continue;
       bag.remindedAt = new Date(time).toISOString();
@@ -262,4 +268,13 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
     }
   }
   setInterval(sendReminders, checkMs).unref();
+
+  // At start: tidy step alerts left from before only the latest step was kept.
+  for (const user of users()) clearNotifications(user.id, (entry) => {
+    const bag = entry.link?.page === 'laundry' && entry.link.id && ['laundry', 'laundry_reminder'].includes(entry.type) ? bags.get(entry.link.id) : null;
+    if (!bag) return false;
+    if (bag.voided) return true;
+    if (bag.status !== 'returned' && (entry.type === 'laundry_reminder' || entry.title.startsWith(OVERDUE_TITLE))) return false;
+    return entry.createdAt < bag.history.at(-1).at;
+  });
 }

@@ -1784,7 +1784,7 @@ app.patch('/api/tasks/:id/status', authMiddleware, (req, res) => {
   task.completedAt = status === 'completed' ? task.updatedAt : null;
   task.updatedBy = req.user.id;
   saveRow('tasks', task);
-  if (status === 'completed') clearTaskReminders(task);
+  if (status === 'completed' && previous !== status) clearTaskAlerts(task);
   if (previous !== status) {
     const actor = userName(req.user.id);
     const link = { page: 'task', id: task.id };
@@ -1826,6 +1826,12 @@ const isReminderFor = (task) => (notification) => notification.type === 'task_re
 function clearTaskReminders(task) {
   if (task.assignedTo) markNotificationsRead(task.assignedTo, isReminderFor(task));
 }
+// A finished or deleted task leaves everyone's bell: its earlier alerts and reminders no longer ask for anything. Notes and
+// questions about it stay until read, and so does the news that it was completed (sent afterwards).
+function clearTaskAlerts(task, before = new Date().toISOString()) {
+  const about = (entry) => ['task', 'task_reminder'].includes(entry.type) && entry.link?.page === 'task' && entry.link.id === task.id && entry.createdAt <= before;
+  for (const userId of new Set(state.notifications.filter((entry) => !entry.readAt && about(entry)).map((entry) => entry.userId))) markNotificationsRead(userId, about);
+}
 function sendTaskReminders() {
   const now = Date.now();
   const today = dateInAppZone(0);
@@ -1862,7 +1868,7 @@ app.delete('/api/tasks/:id', authMiddleware, requireManager, (req, res) => {
   task.voidedBy = req.user.id;
   task.updatedAt = task.voidedAt;
   saveRow('tasks', task);
-  clearTaskReminders(task);
+  clearTaskAlerts(task);
   if (task.assignedTo && task.status !== 'completed') notify(task.assignedTo, { type: 'task', fromUserId: req.user.id, title: 'Task cancelled', body: `${task.title} · by ${req.currentUser.name}` });
   return res.json({ deleted: true });
 });
@@ -2204,6 +2210,8 @@ function removeOldNotifications() {
   state.notifications = state.notifications.filter((entry) => new Date(entry.createdAt).getTime() >= cutoff);
 }
 removeOldNotifications();
+// Tasks finished or deleted before their alerts were cleared automatically.
+for (const task of state.tasks) if (task.voided || (task.status === 'completed' && task.completedAt)) clearTaskAlerts(task, task.voided ? undefined : new Date(Date.parse(task.completedAt) - 1).toISOString());
 setInterval(removeOldNotifications, 24 * 60 * 60 * 1000).unref();
 
 const messageSummary = (message) => message.text || (message.share ? (message.share.kind === 'task' ? '✓ Task' : '📋 Report') : '') || ({ image: '📷 Photo', file: '📎 File', voice: '🎤 Voice message' }[attachmentView(message.attachments?.[0])?.kind] || 'New message');
@@ -2216,8 +2224,9 @@ function shareTitle(share) {
 }
 
 app.get('/api/notifications', authMiddleware, (req, res) => {
-  const mine = state.notifications.filter((entry) => entry.userId === req.user.id);
-  return res.json({ notifications: mine.slice(-50).reverse(), unread: mine.filter((entry) => !entry.readAt).length });
+  // Only what still needs a look: an alert leaves the list once it is opened, or its task or bag is finished (user's choice, 2026-12-19).
+  const mine = state.notifications.filter((entry) => entry.userId === req.user.id && !entry.readAt);
+  return res.json({ notifications: mine.slice(-50).reverse(), unread: mine.length });
 });
 
 app.post('/api/notifications/read', authMiddleware, (req, res) => {

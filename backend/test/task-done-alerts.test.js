@@ -25,7 +25,7 @@ test('a task an assistant manager created: completing it alerts her, the manager
   assert.equal(about(await alerts(manager), task.id).length, 0, 'starting a task does not alert every manager');
   await server.call('PATCH', `/api/tasks/${task.id}/status`, { token: storeSupervisor.token, body: { status: 'completed' } });
   const toCreator = about(await alerts(assistant.token), task.id).map((alert) => alert.title);
-  assert.deepEqual(toCreator, ['Frank Store completed', 'Frank Store started'], 'the creator gets her usual alerts, no extra copy');
+  assert.deepEqual(toCreator, ['Frank Store completed'], 'the creator gets her usual alert, no extra copy; "started" is gone now it is done');
   assert.deepEqual(about(await alerts(manager), task.id).map((alert) => alert.title), ['Frank Store completed a task']);
   assert.deepEqual(about(await alerts(assistant2.token), task.id).map((alert) => alert.title), ['Frank Store completed a task']);
   assert.equal(about(await alerts(storeSupervisor.token), task.id).filter((alert) => /completed/.test(alert.title)).length, 0, 'not told about their own completion');
