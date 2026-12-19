@@ -22,11 +22,12 @@ const alerts = async (token) => (await server.call('GET', '/api/notifications', 
 const remindersFor = async (task, token = supervisor.token) => (await alerts(token)).filter((alert) => alert.type === 'task_reminder' && alert.link?.id === task.id);
 const setStatus = (task, status) => server.call('PATCH', `/api/tasks/${task.id}/status`, { token: supervisor.token, body: { status } });
 
-test('an open task keeps reminding until it is completed; only the newest reminder stays unread', async () => {
+test('an open task keeps reminding until it is completed; only the newest reminder is in the bell', async () => {
   const task = await newTask();
-  await sleep(2500);
-  const pending = await remindersFor(task);
-  assert.ok(pending.length >= 2, `expected repeated reminders, got ${pending.length}`);
+  const seen = new Set();
+  let pending = [];
+  for (let i = 0; i < 12; i += 1) { await sleep(200); pending = await remindersFor(task); assert.ok(pending.length <= 1, 'only the newest one'); for (const alert of pending) seen.add(alert.id); }
+  assert.ok(seen.size >= 2, `expected repeated reminders, got ${seen.size}`);
   assert.match(pending[0].title, /not started yet/);
   assert.match(pending[0].body, /Fix the tap · Room 214/);
   assert.equal(pending.filter((alert) => !alert.readAt).length, 1);
