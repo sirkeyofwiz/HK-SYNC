@@ -1953,6 +1953,7 @@ input[type="date"], input[type="month"], input[type="time"] { color-scheme: dark
   .more-sheet-head b { font-family: var(--font-display); font-size: 18px; font-weight: 500; color: var(--ink); }
   .more-sheet-head small { color: var(--muted); text-transform: capitalize; }
   .more-sheet > button { display: flex; justify-content: flex-start; align-items: center; gap: 14px; min-height: 52px; padding: 0 12px; border-radius: 12px; background: transparent; color: var(--ink); font-size: 16px; text-align: left; }
+  .more-sheet > button .nav-badge { position: static; margin-left: auto; box-shadow: none; }
   .more-sheet > button svg { color: var(--muted); }
   .more-sheet > button.active { background: var(--raised); color: var(--accent); }
   .more-sheet > button.active svg { color: var(--accent); }

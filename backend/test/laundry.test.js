@@ -14,7 +14,7 @@ const alerts = async (who) => (await server.call('GET', '/api/notifications', { 
 
 before(async () => {
   // Reminders every 0.5 s (Express) / 1 s (Standard) so the test can watch them.
-  server = await startServer({ LAUNDRY_EXPRESS_REMINDER_MINUTES: String(0.5 / 60), LAUNDRY_STANDARD_REMINDER_MINUTES: String(1 / 60), LAUNDRY_REMINDER_CHECK_MS: '150' });
+  server = await startServer({ STORE_ENABLED: 'true', LAUNDRY_EXPRESS_REMINDER_MINUTES: String(0.5 / 60), LAUNDRY_STANDARD_REMINDER_MINUTES: String(1 / 60), LAUNDRY_REMINDER_CHECK_MS: '150' });
   manager = await login(server, MANAGER.email, MANAGER.password);
   laundry = await createStaff(server, manager, 'laundry', 'Lulu Laundry');
   laundry2 = await createStaff(server, manager, 'laundry', 'Neema Laundry');
@@ -29,6 +29,28 @@ test('only laundry staff, supervisors and managers can open Guest laundry', asyn
   for (const who of [laundry, supervisor]) assert.equal((await server.call('GET', '/api/laundry', { token: who.token })).status, 200);
   assert.equal((await server.call('GET', '/api/laundry', { token: manager })).status, 200);
   assert.equal((await server.call('GET', '/api/laundry', { token: driver.token })).status, 403);
+});
+
+test('the laundry manager runs Guest laundry and chats, and sees nothing else', async () => {
+  const boss = await createStaff(server, manager, 'laundry_manager', 'Musa Laundry Manager');
+  const view = await server.call('GET', '/api/laundry', { token: boss.token });
+  assert.equal(view.status, 200);
+  assert.equal(view.body.canDelete, true);
+  assert.ok(!view.body.staff.some((person) => person.id === boss.user.id), 'shift handovers stay between laundry staff');
+
+  const made = await server.call('POST', '/api/laundry/bags', { token: laundry.token, body: bag({ stage: 'received' }) });
+  assert.ok((await alerts(boss)).some((alert) => /bag at the laundry/.test(alert.title)), 'told about new bags');
+  assert.equal((await server.call('PATCH', `/api/laundry/bags/${made.body.bag.id}`, { token: boss.token, body: { room: '215' } })).body.bag.room, '215');
+  assert.equal((await server.call('DELETE', `/api/laundry/bags/${made.body.bag.id}`, { token: boss.token })).status, 200);
+
+  assert.equal((await server.call('POST', '/api/messages', { token: boss.token, body: { receiverId: laundry.user.id, text: 'Good morning' } })).status, 201);
+
+  const today = new Date().toISOString().slice(0, 10);
+  for (const path of ['/api/goals', '/api/hk-performance', '/api/store', '/api/availability', '/api/training-suggestions', '/api/backups']) assert.equal((await server.call('GET', path, { token: boss.token })).status, 403, path);
+  assert.deepEqual((await server.call('GET', '/api/reports', { token: boss.token })).body.reports, []);
+  assert.equal((await server.call('POST', '/api/reports', { token: boss.token, body: { type: 'quality', date: today, data: {} } })).status, 403);
+  assert.equal((await server.call('POST', '/api/tasks', { token: manager, body: { title: 'Fix dryer', location: 'Laundry', assignedTo: boss.user.id } })).status, 400, 'no Tasks page, so no tasks');
+  assert.equal((await server.call('POST', '/api/users/staff', { token: boss.token, body: { name: 'X', email: 'x@test.local', password: 'staff-password-1', role: 'laundry' } })).status, 403, 'cannot create accounts');
 });
 
 test('a bag needs a room, a service, Standard or Express, the housekeeper and at least one item', async () => {
@@ -87,6 +109,20 @@ test('Express: due in 4 hours, reminders keep coming to laundry staff and superv
   await wait(1200);
   assert.equal((await reminders(laundry)).length, count, 'no more reminders once it is back with the guest');
   assert.equal((await reminders(laundry)).filter((alert) => !alert.readAt).length, 0);
+});
+
+test('the menu number counts only bags at the laundry, for everyone on Guest laundry', async () => {
+  const count = async (token = laundry.token) => (await server.call('GET', '/api/laundry/count', { token })).body.atLaundry;
+  const start = await count();
+  const { id } = (await server.call('POST', '/api/laundry/bags', { token: supervisor.token, body: bag() })).body.bag;
+  const step = (to, hkName) => server.call('POST', `/api/laundry/bags/${id}/step`, { token: laundry.token, body: { to, hkName } });
+  assert.equal(await count(), start, 'still on the way');
+  for (const to of ['received', 'washing', 'ready']) { await step(to); assert.equal(await count(), start + 1, to); }
+  assert.equal(await count(supervisor.token), start + 1);
+  assert.equal(await count(manager), start + 1);
+  await step('out', 'Asha Juma');
+  assert.equal(await count(), start, 'with the housekeeper');
+  assert.equal((await server.call('GET', '/api/laundry/count', { token: driver.token })).status, 403);
 });
 
 test('a laundry shift handover keeps the open bags and tells the next person', async () => {
