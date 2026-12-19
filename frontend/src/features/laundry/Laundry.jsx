@@ -7,15 +7,16 @@ import { LaundryHistory } from './LaundryHistory';
 
 // Guest laundry: log a guest bag when it leaves the room, then each step until it is back in the room, with who did it
 // and when. Express is due back 4 hours after the laundry receives it, Standard 24 hours.
-const NEXT = { collected: ['received'], received: ['washing', 'ready'], washing: ['ready'], ready: ['out'], out: ['returned'] };
-const STEP_BUTTON = { received: 'Received at laundry', washing: 'Start washing', ready: 'Ready', out: 'Hand to housekeeper', returned: 'Returned to guest' };
-const TABS = [['open', 'All open'], ['overdue', 'Overdue'], ['collected', 'On the way'], ['received', 'At laundry'], ['washing', 'Washing'], ['ready', 'Ready'], ['out', 'Out for delivery'], ['returned', 'Returned']];
+const NEXT = { collected: ['received'], received: ['washing', 'ready'], washing: ['ready'], ready: ['sent'], out: ['returned'] };
+const STEP_BUTTON = { received: 'Received at laundry', washing: 'Start washing', ready: 'Ready', sent: 'Give to housekeeper for the room', returned: 'Returned to guest' };
+const TABS = [['open', 'All open'], ['overdue', 'Overdue'], ['collected', 'On the way'], ['received', 'At laundry'], ['washing', 'Washing'], ['ready', 'Ready'], ['out', 'Out for delivery'], ['returned', 'Sent to room']];
+// "Out for delivery" is only for bags handed out before that step and "Returned" were joined; it shows while there are any.
 const emptyForm = () => ({ room: '', service: 'wash_iron', speed: 'standard', stage: 'collected', collectedBy: '', items: {}, notes: '' });
 const span = (ms) => { const minutes = Math.max(1, Math.round(Math.abs(ms) / 60000)); return minutes < 60 ? `${minutes} min` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}` : `${Math.round(minutes / 1440)} days`; };
 const isToday = (iso) => iso && new Date(iso).toDateString() === new Date().toDateString();
 
 function Due({ bag, now }) {
-  if (bag.status === 'returned') return <span className="laundry-due done">Returned {when(bag.returnedAt)}</span>;
+  if (bag.status === 'returned') return <span className="laundry-due done">{bag.sentToRoom ? 'Sent' : 'Returned'} {when(bag.returnedAt)}</span>;
   if (!bag.dueAt) return <span className="laundry-due">On the way to the laundry</span>;
   const left = Date.parse(bag.dueAt) - now;
   return <span className={`laundry-due ${left < 0 ? 'late' : left < 2 * 60 * 60 * 1000 ? 'soon' : ''}`}>{left < 0 ? `Overdue by ${span(left)}` : `Due ${when(bag.dueAt)} · in ${span(left)}`}</span>;
@@ -63,7 +64,7 @@ function BagCard({ bag, rules, now, focused, act, remove, update, canDelete, meI
   const ref = useRef(null);
   useEffect(() => { if (focused && ref.current) ref.current.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, [focused]);
   const step = async (to) => { setBusy(true); try { await act(bag, to, hkName); setHkName(''); } finally { setBusy(false); } };
-  const needsName = (to) => to === 'out' || (to === 'returned' && !bag.handedOutAt);
+  const needsName = (to) => to === 'sent' || (to === 'returned' && !bag.handedOutAt);
   const next = NEXT[bag.status] || [];
   // Anyone on Guest laundry can correct an open bag; managers can also correct or delete one already returned.
   // Laundry staff and supervisors can delete only a bag they logged that the laundry has not received yet.
@@ -77,7 +78,7 @@ function BagCard({ bag, rules, now, focused, act, remove, update, canDelete, meI
     </div>
     <p className="laundry-items">{rules.services[bag.service]} · <b>{plural(bag.pieces, 'piece')}</b>: {itemList(bag.items)}</p>
     {bag.notes && <p className="laundry-note">“{bag.notes}”</p>}
-    <div className="laundry-status"><span className={`laundry-step ${bag.status}`}>{rules.steps[bag.status]}</span><Due bag={bag} now={now} /></div>
+    <div className="laundry-status"><span className={`laundry-step ${bag.status}`}>{bag.statusLabel}</span><Due bag={bag} now={now} /></div>
     <StepList bag={bag} rules={rules} />
     {next.length > 0 && <div className="laundry-actions">
       {next.some(needsName) && <input list="laundry-hk" placeholder={bag.status === 'ready' ? 'Housekeeper taking it to the room' : 'Housekeeper who took it to the room'} aria-label="Housekeeper" value={hkName} onChange={(e) => setHkName(e.target.value)} />}
@@ -176,19 +177,19 @@ export function Laundry({ request, saveExport, me, roster = [], tick = 0, focusI
   const returnedToday = bags.filter((bag) => bag.status === 'returned' && isToday(bag.returnedAt));
   return <div className="laundry">
     <datalist id="laundry-hk">{roster.map((name) => <option key={name} value={name} />)}</datalist>
-    <div className="heading"><div><h2>Guest laundry</h2><p className="muted">Every guest bag from the room to the laundry and back: who handled it and when. Express is due back {data.rules.dueHours.express} hours after the laundry receives it, Standard {data.rules.dueHours.standard} hours. Reminders every {data.rules.remindMinutes.express} min (Express) or {data.rules.remindMinutes.standard} min (Standard) until it is returned.</p></div></div>
+    <div className="heading"><div><h2>Guest laundry</h2><p className="muted">Every guest bag from the room to the laundry and back: who handled it and when. Express is due back {data.rules.dueHours.express} hours after the laundry receives it, Standard {data.rules.dueHours.standard} hours. Reminders every {data.rules.remindMinutes.express} min (Express) or {data.rules.remindMinutes.standard} min (Standard) until it is given to a housekeeper for the room.</p></div></div>
     <div className="segmented laundry-view" role="tablist" aria-label="Guest laundry">{[['now', 'Now'], ['history', 'History']].map(([key, label]) => <button type="button" role="tab" key={key} aria-selected={view === key} className={view === key ? 'active' : ''} onClick={() => setView(key)}>{label}</button>)}</div>
     {view === 'history' ? <LaundryHistory request={request} saveExport={saveExport} rules={data.rules} tick={tick} setMessage={setMessage} /> : <>
     <div className="laundry-stats">
       <div className="panel"><small>Open bags</small><strong>{open.length}</strong><small className="muted">{plural(open.reduce((sum, bag) => sum + bag.pieces, 0), 'piece')}</small></div>
       <div className={`panel ${counts.overdue ? 'late' : ''}`}><small>Overdue</small><strong>{counts.overdue}</strong><small className="muted">{dueSoon} due in the next 2 hours</small></div>
       <div className="panel"><small>At the laundry</small><strong>{counts.received + counts.washing + counts.ready}</strong><small className="muted">Ready: {counts.ready}</small></div>
-      <div className="panel"><small>Returned today</small><strong>{returnedToday.length}</strong><small className="muted">{plural(returnedToday.reduce((sum, bag) => sum + bag.pieces, 0), 'piece')}</small></div>
+      <div className="panel"><small>Sent to room today</small><strong>{returnedToday.length}</strong><small className="muted">{plural(returnedToday.reduce((sum, bag) => sum + bag.pieces, 0), 'piece')}</small></div>
     </div>
     <div className="laundry-grid">
       <NewBag rules={data.rules} create={create} />
       <section className="panel laundry-list">
-        <div className="segmented laundry-tabs" role="tablist" aria-label="Bags">{TABS.map(([key, label]) => <button type="button" role="tab" key={key} aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label} <span className="tab-count">{counts[key]}</span></button>)}</div>
+        <div className="segmented laundry-tabs" role="tablist" aria-label="Bags">{TABS.filter(([key]) => key !== 'out' || counts.out > 0 || tab === 'out').map(([key, label]) => <button type="button" role="tab" key={key} aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label} <span className="tab-count">{counts[key]}</span></button>)}</div>
         <label className="quick-search-field"><Icon name="search" size={18} /><input type="search" placeholder="Room, bag no. or housekeeper" aria-label="Search bags" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
         {shown.length ? <div className="laundry-bags">{shown.map((bag) => <BagCard key={bag.id} bag={bag} rules={data.rules} now={now} focused={bag.id === focusId} act={act} remove={remove} update={update} canDelete={data.canDelete} meId={me.id} />)}</div>
           : <Empty text={tab === 'open' && !term ? 'No guest bags right now. Log one when you collect it from a room.' : 'No bags here.'} />}

@@ -9,7 +9,7 @@ import { StepList, itemList } from './BagParts';
 // Guest laundry history: every bag logged in a period, with totals, a search and (managers, the laundry manager) an Excel
 // copy. A bag belongs to the day it was logged. Tap a bag for each step, who did it and when.
 const PAGE = 50;
-const RESULT = { on_time: 'On time', late: 'Late', open: 'Not returned yet', overdue: 'Overdue' };
+const RESULT = { on_time: 'On time', late: 'Late', open: 'Not sent back yet', overdue: 'Overdue' };
 const stamp = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 
 export function LaundryHistory({ request, saveExport, rules, tick = 0, setMessage = () => {} }) {
@@ -38,12 +38,12 @@ export function LaundryHistory({ request, saveExport, rules, tick = 0, setMessag
     try {
       const { utils, write } = await import('xlsx');
       const book = utils.book_new();
-      const summary = [['Guest laundry', label], ...(term ? [['Only bags matching', search.trim()]] : []), [], ['Totals for the whole period', ''], ['Bags', totals.bags], ['Pieces', totals.pieces], ['Express', totals.express], ['Standard', totals.standard], ['Returned on time', totals.onTime], ['Returned late', totals.late], ['Not returned yet', totals.open]];
+      const summary = [['Guest laundry', label], ...(term ? [['Only bags matching', search.trim()]] : []), [], ['Totals for the whole period', ''], ['Bags', totals.bags], ['Pieces', totals.pieces], ['Express', totals.express], ['Standard', totals.standard], ['Sent back on time', totals.onTime], ['Sent back late', totals.late], ['Not sent back yet', totals.open]];
       const rows = shown.map((bag) => ({
         Bag: bag.number, Room: bag.room, Service: rules.services[bag.service] || bag.service, Speed: rules.speeds[bag.speed] || bag.speed, Pieces: bag.pieces, Items: itemList(bag.items), Notes: bag.notes || '',
-        Status: rules.steps[bag.status], Result: RESULT[bag.result], 'Collected by': bag.collectedBy, 'Logged by': bag.createdByName, 'Logged at': stamp(bag.createdAt),
+        Status: bag.statusLabel, Result: RESULT[bag.result], 'Collected by': bag.collectedBy, 'Logged by': bag.createdByName, 'Logged at': stamp(bag.createdAt),
         'Received by': bag.receivedByName || '', 'Received at': stamp(bag.receivedAt), 'Due back': stamp(bag.dueAt),
-        'Handed out by': bag.handedOutByName || '', 'Taken to room by': bag.deliveredBy || '', 'Returned at': stamp(bag.returnedAt), 'Marked returned by': bag.returnedByName || ''
+        'Handed out by': bag.handedOutByName || '', 'Taken to room by': bag.deliveredBy || '', 'Sent back at': stamp(bag.returnedAt), 'Finished by': bag.returnedByName || ''
       }));
       const summarySheet = utils.aoa_to_sheet(summary); summarySheet['!cols'] = [{ wch: 28 }, { wch: 40 }];
       const bagSheet = utils.json_to_sheet(rows); bagSheet['!cols'] = [6, 8, 13, 10, 8, 34, 26, 26, 16, 18, 18, 20, 18, 20, 20, 18, 18, 20, 18].map((wch) => ({ wch }));
@@ -60,8 +60,8 @@ export function LaundryHistory({ request, saveExport, rules, tick = 0, setMessag
       <div className="laundry-stats">
         <div className="panel"><small>Bags</small><strong>{totals.bags}</strong><small className="muted">{plural(totals.pieces, 'piece')}</small></div>
         <div className="panel"><small>Express · Standard</small><strong>{totals.express} · {totals.standard}</strong><small className="muted">bags of each</small></div>
-        <div className="panel"><small>Returned on time</small><strong>{totals.onTime}</strong><small className="muted">{totals.onTime + totals.late ? `${Math.round((totals.onTime / (totals.onTime + totals.late)) * 100)}% of returned bags` : 'none returned yet'}</small></div>
-        <div className={`panel ${totals.late ? 'late' : ''}`}><small>Returned late</small><strong>{totals.late}</strong><small className="muted">{totals.open} not returned yet</small></div>
+        <div className="panel"><small>Sent back on time</small><strong>{totals.onTime}</strong><small className="muted">{totals.onTime + totals.late ? `${Math.round((totals.onTime / (totals.onTime + totals.late)) * 100)}% of bags sent back` : 'none sent back yet'}</small></div>
+        <div className={`panel ${totals.late ? 'late' : ''}`}><small>Sent back late</small><strong>{totals.late}</strong><small className="muted">{totals.open} not sent back yet</small></div>
       </div>
       <section className="panel laundry-list">
         <label className="quick-search-field"><Icon name="search" size={18} /><input type="search" placeholder="Room, bag no. or person" aria-label="Search history" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
@@ -72,7 +72,7 @@ export function LaundryHistory({ request, saveExport, rules, tick = 0, setMessag
             {bag.speed === 'express' && <span className="laundry-speed express">Express</span>}
             <span className={`laundry-result ${bag.result}`}>{RESULT[bag.result]}</span>
           </button>
-          {open === bag.id && <div className="laundry-past-detail"><p className="laundry-items"><b>{plural(bag.pieces, 'piece')}</b>: {itemList(bag.items)}</p>{bag.notes && <p className="laundry-note">“{bag.notes}”</p>}{bag.dueAt && <p className="laundry-items">Due back {stamp(bag.dueAt)}{bag.returnedAt ? ` · returned ${stamp(bag.returnedAt)}` : ''}</p>}<StepList bag={bag} rules={rules} /></div>}
+          {open === bag.id && <div className="laundry-past-detail"><p className="laundry-items"><b>{plural(bag.pieces, 'piece')}</b>: {itemList(bag.items)}</p>{bag.notes && <p className="laundry-note">“{bag.notes}”</p>}{bag.dueAt && <p className="laundry-items">Due back {stamp(bag.dueAt)}{bag.returnedAt ? ` · ${bag.sentToRoom ? 'sent to room' : 'returned'} ${stamp(bag.returnedAt)}` : ''}</p>}<StepList bag={bag} rules={rules} /></div>}
         </article>)}</div> : <Empty text={term ? 'No bag matches in this period. Try a longer period, like All time.' : 'No guest bags in this period.'} />}
         {shown.length > limit && <button type="button" className="text" onClick={() => setLimit(limit + PAGE)}>Show more ({shown.length - limit} left)</button>}
       </section>

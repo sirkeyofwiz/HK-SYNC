@@ -6,8 +6,10 @@
 //              4 hours, Standard in 24 hours.
 //   washing    being washed / ironed
 //   ready      finished, waiting for a housekeeper
-//   out        a laundry staff member handed it to a housekeeper (named) to take to the room
-//   returned   back in the guest's room. Reminders stop.
+//   returned   finished: a laundry staff member gave it to a housekeeper (named) to take to the room. Reminders stop.
+// Until 2026-12-19 the end was two steps, "out" (handed to a housekeeper) and "returned" (back in the room). The user joined
+// them because the second was easily forgotten. Bags finished in one step have `sentToRoom` and a "sent" line in their
+// history; a bag that was already "out" is still finished with "returned", and older bags keep both lines.
 // A bag can be logged straight at the laundry (received) when nobody logged the collection.
 //
 // Reminders (user's choice, 2026-11-11): from received until returned, laundry staff and supervisors are reminded every
@@ -26,7 +28,7 @@ export const LAUNDRY_SERVICES = { wash_iron: 'Wash & iron', wash_fold: 'Wash & f
 export const LAUNDRY_SPEEDS = { standard: 'Standard', express: 'Express' };
 export const LAUNDRY_STEPS = ['collected', 'received', 'washing', 'ready', 'out', 'returned'];
 const AT_LAUNDRY = ['received', 'washing', 'ready'];
-export const STEP_LABELS = { collected: 'Collected from room', received: 'Received at laundry', washing: 'Washing', ready: 'Ready', out: 'With housekeeper for delivery', returned: 'Returned to guest' };
+export const STEP_LABELS = { collected: 'Collected from room', received: 'Received at laundry', washing: 'Washing', ready: 'Ready', out: 'With housekeeper for delivery', returned: 'Returned to guest', sent: 'Sent to room with housekeeper' };
 const DUE_HOURS = { express: 4, standard: 24 };
 // Who may open Guest laundry and log steps. Managers, and the laundry manager (who sees only Guest laundry and Messages),
 // also delete bags, fix a returned one and are told when a bag is overdue.
@@ -66,7 +68,8 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
     const highest = [...bags.values()].reduce((max, bag) => Math.max(max, Number(bag.number) || 0), 0);
     return highest + 1;
   };
-  const shape = (bag) => ({ ...bag, pieces: pieces(bag.items), overdue: Boolean(isOpen(bag) && bag.dueAt && Date.parse(bag.dueAt) < now()) });
+  const stepLabel = (bag) => STEP_LABELS[bag.sentToRoom ? 'sent' : bag.status];
+  const shape = (bag) => ({ ...bag, statusLabel: stepLabel(bag), pieces: pieces(bag.items), overdue: Boolean(isOpen(bag) && bag.dueAt && Date.parse(bag.dueAt) < now()) });
 
   // Items: { Shirt: 2, ... } with whole numbers only; at least one piece.
   function readItems(raw) {
@@ -87,7 +90,7 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
   // Everyone on Guest laundry: told about new bags and every step.
   const everyone = () => users().filter((user) => user.active !== false && LAUNDRY_ROLES.includes(user.role));
   const OVERDUE_TITLE = 'Laundry overdue';
-  const STEP_TITLES = { received: 'received', washing: 'washing', ready: 'ready', out: 'out for delivery', returned: 'returned' };
+  const STEP_TITLES = { received: 'received', washing: 'washing', ready: 'ready', returned: 'returned' };
   const bagTitle = (bag) => `Room ${bag.room} · bag ${bag.number}`;
   const link = (bag) => ({ page: 'laundry', id: bag.id });
   const isReminder = (bag) => (notification) => notification.type === 'laundry_reminder' && notification.link?.id === bag.id;
@@ -172,32 +175,34 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
   app.post('/api/laundry/bags/:id/step', authMiddleware, access, (req, res) => {
     const bag = bags.get(req.params.id);
     if (!bag || bag.voided) return res.status(404).json({ message: 'That bag was not found.' });
-    const to = req.body?.to;
+    // Giving the bag to a housekeeper finishes it. 'out' and 'returned' mean the same when they come from a page opened before
+    // the two steps were joined; only a bag already out is finished with a plain 'returned'.
+    const sending = bag.status !== 'out' && ['sent', 'out', 'returned'].includes(req.body?.to);
+    const to = sending ? 'returned' : req.body?.to;
     const from = LAUNDRY_STEPS.indexOf(bag.status);
     const target = LAUNDRY_STEPS.indexOf(to);
     if (target <= 0) return res.status(400).json({ message: 'Choose the next step.' });
-    if (target <= from) return res.status(409).json({ message: `This bag is already ${STEP_LABELS[bag.status].toLowerCase()}.` });
+    if (target <= from) return res.status(409).json({ message: `This bag is already ${stepLabel(bag).toLowerCase()}.` });
     const user = req.laundryUser;
     const at = iso();
     const hkName = clean(req.body?.hkName);
-    if (to === 'out' && !hkName) return res.status(400).json({ message: 'Enter the housekeeper taking the bag to the room.' });
-    if (to === 'returned' && !bag.handedOutAt && !hkName) return res.status(400).json({ message: 'Enter the housekeeper who took the bag to the room.' });
+    if (sending && !hkName) return res.status(400).json({ message: 'Enter the housekeeper taking the bag to the room.' });
     if (!bag.receivedAt) { receive(bag, user, at); if (to !== 'received') bag.history.push({ step: 'received', at, byId: user.id, byName: user.name }); }
-    if (to === 'out' || (to === 'returned' && !bag.handedOutAt)) {
+    if (sending) {
+      bag.sentToRoom = true;
       bag.handedOutAt = at; bag.handedOutById = user.id; bag.handedOutByName = user.name; bag.deliveredBy = hkName;
-      if (to === 'returned') bag.history.push({ step: 'out', at, byId: user.id, byName: user.name, hkName });
     }
     if (to === 'returned') { bag.returnedAt = at; bag.returnedById = user.id; bag.returnedByName = user.name; clearReminders(bag); }
     bag.status = to;
-    bag.history.push({ step: to, at, byId: user.id, byName: user.name, ...(to === 'out' ? { hkName } : {}), ...(clean(req.body?.note, 200) ? { note: clean(req.body.note, 200) } : {}) });
+    bag.history.push({ step: sending ? 'sent' : to, at, byId: user.id, byName: user.name, ...(sending ? { hkName } : {}), ...(clean(req.body?.note, 200) ? { note: clean(req.body.note, 200) } : {}) });
     saveBag(bag);
     clearSteps(bag, to === 'returned');
     // Every step tells everyone on Guest laundry (not the person who did it).
     const express = bag.speed === 'express';
     const due = to === 'returned' ? '' : ` · due back ${dueText(bag.dueAt)}`;
-    const detail = { received: `received at the laundry by ${user.name}`, washing: `being washed (${user.name})`, ready: 'ready at the laundry, send a housekeeper to take it to the room', out: `handed by ${user.name} to ${bag.deliveredBy} to take to the room`, returned: `back in the guest's room (${user.name})` }[to];
+    const detail = { received: `received at the laundry by ${user.name}`, washing: `being washed (${user.name})`, ready: 'ready at the laundry, send a housekeeper to take it to the room', returned: sending ? `given by ${user.name} to ${bag.deliveredBy} to take to the room` : `back in the guest's room (${user.name})` }[to];
     for (const person of everyone()) {
-      notify(person.id, { type: 'laundry', fromUserId: user.id, urgent: express, title: `${express ? 'Express' : 'Standard'} bag ${STEP_TITLES[to]} · ${bagTitle(bag)}`, body: `${pieces(bag.items)} pieces · ${detail}${due}`, link: link(bag) });
+      notify(person.id, { type: 'laundry', fromUserId: user.id, urgent: express, title: `${express ? 'Express' : 'Standard'} bag ${sending ? 'sent to the room' : STEP_TITLES[to]} · ${bagTitle(bag)}`, body: `${pieces(bag.items)} pieces · ${detail}${due}`, link: link(bag) });
     }
     return res.json({ bag: shape(bag) });
   });
@@ -207,7 +212,7 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
   app.patch('/api/laundry/bags/:id', authMiddleware, access, (req, res) => {
     const bag = bags.get(req.params.id);
     if (!bag || bag.voided) return res.status(404).json({ message: 'That bag was not found.' });
-    if (!isOpen(bag) && !MANAGER_ROLES.includes(req.laundryUser.role)) return res.status(409).json({ message: 'This bag is already back with the guest.' });
+    if (!isOpen(bag) && !MANAGER_ROLES.includes(req.laundryUser.role)) return res.status(409).json({ message: 'This bag is already sent back to the guest.' });
     const body = req.body || {};
     const change = {};
     if ('room' in body) { change.room = clean(body.room, 12); if (!change.room) return res.status(400).json({ message: 'Enter the room number.' }); }
@@ -279,7 +284,7 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
         // Express rings even in quiet hours; Standard waits until they end.
         if (!express && quiet(person)) continue;
         clearNotifications(person.id, isReminder(bag));
-        notify(person.id, { type: 'laundry_reminder', urgent: express, title: `${express ? 'Express' : 'Standard'} laundry: ${bagTitle(bag)}`, body: `${pieces(bag.items)} pieces · ${stage} · ${overdue ? `overdue since ${dueText(bag.dueAt)}` : `due back ${dueText(bag.dueAt)}`}. Mark it returned when it is in the room.`, link: link(bag) });
+        notify(person.id, { type: 'laundry_reminder', urgent: express, title: `${express ? 'Express' : 'Standard'} laundry: ${bagTitle(bag)}`, body: `${pieces(bag.items)} pieces · ${stage} · ${overdue ? `overdue since ${dueText(bag.dueAt)}` : `due back ${dueText(bag.dueAt)}`}. ${bag.status === 'out' ? 'Mark it returned when it is in the room.' : 'Enter the housekeeper when it goes to the room.'}`, link: link(bag) });
       }
     }
   }
