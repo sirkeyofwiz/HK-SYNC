@@ -25,11 +25,13 @@ export const LAUNDRY_ITEMS = ['Shirt', 'T-shirt', 'Trousers', 'Shorts', 'Dress',
 export const LAUNDRY_SERVICES = { wash_iron: 'Wash & iron', wash_fold: 'Wash & fold', iron: 'Iron only', dry_clean: 'Dry clean' };
 export const LAUNDRY_SPEEDS = { standard: 'Standard', express: 'Express' };
 export const LAUNDRY_STEPS = ['collected', 'received', 'washing', 'ready', 'out', 'returned'];
+const AT_LAUNDRY = ['received', 'washing', 'ready'];
 export const STEP_LABELS = { collected: 'Collected from room', received: 'Received at laundry', washing: 'Washing', ready: 'Ready', out: 'With housekeeper for delivery', returned: 'Returned to guest' };
 const DUE_HOURS = { express: 4, standard: 24 };
-// Who may open Guest laundry and log steps; managers also delete bags.
-export const LAUNDRY_ROLES = ['laundry', 'supervisor', 'manager', 'assistant_manager'];
-const MANAGER_ROLES = ['manager', 'assistant_manager'];
+// Who may open Guest laundry and log steps. Managers, and the laundry manager (who sees only Guest laundry and Messages),
+// also delete bags, fix a returned one and are told when a bag is overdue.
+export const LAUNDRY_ROLES = ['laundry', 'laundry_manager', 'supervisor', 'manager', 'assistant_manager'];
+const MANAGER_ROLES = ['manager', 'assistant_manager', 'laundry_manager'];
 const REMIND_ROLES = ['laundry', 'supervisor'];
 const SHIFTS = { morning: 'Morning → afternoon', afternoon: 'Afternoon → night', night: 'Night → morning' };
 const HISTORY_DAYS = 14;
@@ -110,6 +112,9 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
       canDelete: MANAGER_ROLES.includes(req.laundryUser.role)
     });
   });
+
+  // The number on Guest laundry in the menu: bags physically at the laundry (received, washing or ready).
+  app.get('/api/laundry/count', authMiddleware, access, (req, res) => res.json({ atLaundry: [...bags.values()].filter((bag) => !bag.voided && AT_LAUNDRY.includes(bag.status)).length }));
 
   app.post('/api/laundry/bags', authMiddleware, access, (req, res) => {
     const body = req.body || {};

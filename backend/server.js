@@ -142,6 +142,7 @@ const roleReportTypes = {
   store_supervisor: ['tools'],
   driver: ['vehicle'],
   laundry: [],
+  laundry_manager: [],
   manager: ['neglected', 'quality', 'trolley_pantry', 'handover', 'vehicle', 'tools', 'inspection_rate', 'guest_interaction', 'mattress_rotation', 'upholstery', 'drainage'],
   assistant_manager: ['neglected', 'quality', 'trolley_pantry', 'handover', 'vehicle', 'tools', 'inspection_rate', 'guest_interaction', 'mattress_rotation', 'upholstery', 'drainage']
 };
@@ -1024,7 +1025,7 @@ app.get('/api/users/all', authMiddleware, (req, res) => {
 });
 
 // Managers can manage everyone else; assistant managers only field staff, so they can't lock out the manager or each other.
-const FIELD_STAFF_ROLES = ['supervisor', 'driver', 'storekeeper', 'store_supervisor', 'laundry'];
+const FIELD_STAFF_ROLES = ['supervisor', 'driver', 'storekeeper', 'store_supervisor', 'laundry', 'laundry_manager'];
 function canManageRole(actor, role) {
   return actor.role === 'manager' ? role !== 'manager' : FIELD_STAFF_ROLES.includes(role);
 }
@@ -1757,6 +1758,8 @@ app.post('/api/tasks', authMiddleware, requireManager, (req, res) => {
   if (title.trim().length > TASK_TEXT_LIMIT || location.trim().length > TASK_TEXT_LIMIT) return res.status(400).json({ message: `Keep the title and location under ${TASK_TEXT_LIMIT} characters.` });
   if (!TASK_PRIORITIES.includes(priority)) return res.status(400).json({ message: 'Choose a priority: low, medium or urgent.' });
   if (assignedTo && !state.users.some((user) => user.id === assignedTo && user.active !== false)) return res.status(400).json({ message: 'Choose an active colleague to assign the task to.' });
+  // The laundry manager has no Tasks page, so a task given to them would never be seen.
+  if (assignedTo && state.users.find((user) => user.id === assignedTo)?.role === 'laundry_manager') return res.status(400).json({ message: 'The laundry manager does not use Tasks. Send them a message instead.' });
   if (dueDate && (typeof dueDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || Number.isNaN(Date.parse(dueDate)))) return res.status(400).json({ message: 'Choose a valid due date.' });
   const task = { id: randomUUID(), title: title.trim(), location: location.trim(), assignedTo: assignedTo || null, assignedBy: req.user.id, priority, dueDate: dueDate || null, status: 'pending', createdAt: new Date().toISOString() };
   state.tasks.push(task);
