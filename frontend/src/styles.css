@@ -1802,6 +1802,19 @@ summary { color: var(--accent); }
 .quick-search .quick-results .quick-item span { flex: 1; }
 
 /* Guest laundry */
+.laundry-view { display: inline-flex; margin-bottom: 16px; }
+.laundry-past-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 16px; }
+.laundry-past-bar > .secondary { margin: 0 0 0 auto; display: inline-flex; align-items: center; gap: 6px; }
+.laundry-past-row { border-top: 1px solid var(--line); }
+.laundry-past-row:first-child { border-top: 0; }
+.laundry-past-row > button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; margin: 0; padding: 11px 4px; background: transparent; border: 0; border-radius: 8px; color: var(--ink); text-align: left; }
+.laundry-past-row > button:hover { background: var(--raised); }
+.laundry-past-main { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.laundry-past-main small { color: var(--muted); font-weight: 400; }
+.laundry-result { font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--info); }
+.laundry-result.on_time { color: var(--good); }
+.laundry-result.late, .laundry-result.overdue { color: var(--bad); }
+.laundry-past-detail { display: grid; gap: 8px; padding: 2px 4px 14px; }
 .laundry .heading p { max-width: 760px; }
 .laundry-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
 .laundry-stats .panel { display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; margin: 0; }

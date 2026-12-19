@@ -117,6 +117,22 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
     });
   });
 
+  // Every bag logged in a period (hotel days, newest first); an empty from or to leaves that end open. Deleted bags are left out.
+  const hotelDay = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: process.env.APP_TIMEZONE || 'Africa/Dar_es_Salaam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso));
+  const resultOf = (bag) => (bag.status === 'returned' ? (bag.dueAt && Date.parse(bag.returnedAt) > Date.parse(bag.dueAt) ? 'late' : 'on_time') : bag.dueAt && Date.parse(bag.dueAt) < now() ? 'overdue' : 'open');
+  app.get('/api/laundry/history', authMiddleware, access, (req, res) => {
+    const { from = '', to = '' } = req.query;
+    for (const day of [from, to]) if (typeof day !== 'string' || (day && (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day))))) return res.status(400).json({ message: 'Choose valid dates.' });
+    const list = [...bags.values()].filter((bag) => { if (bag.voided) return false; const day = hotelDay(bag.createdAt); return (!from || day >= from) && (!to || day <= to); })
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || b.number - a.number).map((bag) => ({ ...shape(bag), result: resultOf(bag) }));
+    const count = (matches) => list.filter(matches).length;
+    return res.json({
+      bags: list,
+      totals: { bags: list.length, pieces: list.reduce((sum, bag) => sum + bag.pieces, 0), express: count((bag) => bag.speed === 'express'), standard: count((bag) => bag.speed !== 'express'), onTime: count((bag) => bag.result === 'on_time'), late: count((bag) => bag.result === 'late'), open: count((bag) => bag.status !== 'returned') },
+      canExport: MANAGER_ROLES.includes(req.laundryUser.role)
+    });
+  });
+
   // The number on Guest laundry in the menu: bags physically at the laundry (received, washing or ready).
   app.get('/api/laundry/count', authMiddleware, access, (req, res) => res.json({ atLaundry: [...bags.values()].filter((bag) => !bag.voided && AT_LAUNDRY.includes(bag.status)).length }));
 

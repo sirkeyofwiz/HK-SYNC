@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Empty } from '../../components/ui';
 import { Icon } from '../../components/icons';
 import { plural } from '../../lib/format';
+import { StepList, itemList, when } from './BagParts';
+import { LaundryHistory } from './LaundryHistory';
 
 // Guest laundry: log a guest bag when it leaves the room, then each step until it is back in the room, with who did it
 // and when. Express is due back 4 hours after the laundry receives it, Standard 24 hours.
@@ -9,10 +11,7 @@ const NEXT = { collected: ['received'], received: ['washing', 'ready'], washing:
 const STEP_BUTTON = { received: 'Received at laundry', washing: 'Start washing', ready: 'Ready', out: 'Hand to housekeeper', returned: 'Returned to guest' };
 const TABS = [['open', 'All open'], ['overdue', 'Overdue'], ['collected', 'On the way'], ['received', 'At laundry'], ['washing', 'Washing'], ['ready', 'Ready'], ['out', 'Out for delivery'], ['returned', 'Returned']];
 const emptyForm = () => ({ room: '', service: 'wash_iron', speed: 'standard', stage: 'collected', collectedBy: '', items: {}, notes: '' });
-const time = (iso) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-const when = (iso) => { const date = new Date(iso); const today = new Date(); const sameDay = date.toDateString() === today.toDateString(); return sameDay ? time(iso) : `${date.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time(iso)}`; };
 const span = (ms) => { const minutes = Math.max(1, Math.round(Math.abs(ms) / 60000)); return minutes < 60 ? `${minutes} min` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}` : `${Math.round(minutes / 1440)} days`; };
-const itemList = (items) => Object.entries(items || {}).map(([name, count]) => `${count} ${name}`).join(', ');
 const isToday = (iso) => iso && new Date(iso).toDateString() === new Date().toDateString();
 
 function Due({ bag, now }) {
@@ -79,7 +78,7 @@ function BagCard({ bag, rules, now, focused, act, remove, update, canDelete, meI
     <p className="laundry-items">{rules.services[bag.service]} · <b>{plural(bag.pieces, 'piece')}</b>: {itemList(bag.items)}</p>
     {bag.notes && <p className="laundry-note">“{bag.notes}”</p>}
     <div className="laundry-status"><span className={`laundry-step ${bag.status}`}>{rules.steps[bag.status]}</span><Due bag={bag} now={now} /></div>
-    <ol className="laundry-history">{bag.history.map((row, index) => <li key={index}><span>{rules.steps[row.step]}</span><small>{when(row.at)} · {row.step === 'collected' ? `by ${row.hkName}${row.byName !== row.hkName ? ` (logged by ${row.byName})` : ''}` : row.step === 'out' ? `${row.byName} → ${row.hkName}` : row.byName}{row.note ? ` · ${row.note}` : ''}</small></li>)}</ol>
+    <StepList bag={bag} rules={rules} />
     {next.length > 0 && <div className="laundry-actions">
       {next.some(needsName) && <input list="laundry-hk" placeholder={bag.status === 'ready' ? 'Housekeeper taking it to the room' : 'Housekeeper who took it to the room'} aria-label="Housekeeper" value={hkName} onChange={(e) => setHkName(e.target.value)} />}
       {next.map((to, index) => <button type="button" key={to} className={index === next.length - 1 ? 'primary' : 'secondary'} disabled={busy || (needsName(to) && !hkName.trim())} onClick={() => step(to)}>{STEP_BUTTON[to]}</button>)}
@@ -150,16 +149,17 @@ function Handovers({ data, me, request, reload }) {
   </section>;
 }
 
-export function Laundry({ request, me, roster = [], tick = 0, focusId = null, setMessage = () => {} }) {
+export function Laundry({ request, saveExport, me, roster = [], tick = 0, focusId = null, setMessage = () => {} }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
+  const [view, setView] = useState('now'); // now | history
   const [tab, setTab] = useState('open');
   const [search, setSearch] = useState('');
   const [now, setNow] = useState(Date.now());
   const load = () => request('/laundry').then((result) => { setData(result); setError(''); }).catch((problem) => setError(problem.message || 'Could not load Guest laundry.'));
   useEffect(() => { load(); }, [tick]);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 30 * 1000); return () => clearInterval(timer); }, []);
-  useEffect(() => { if (focusId) { setTab('open'); setSearch(''); } }, [focusId]);
+  useEffect(() => { if (focusId) { setView('now'); setTab('open'); setSearch(''); } }, [focusId]);
   const bags = data?.bags || [];
   const counts = useMemo(() => Object.fromEntries(TABS.map(([key]) => [key, bags.filter((bag) => key === 'open' ? bag.status !== 'returned' : key === 'overdue' ? bag.overdue : bag.status === key).length])), [bags]);
   if (error && !data) return <><div className="heading"><div><h2>Guest laundry</h2></div></div><Empty text={error} /></>;
@@ -177,6 +177,8 @@ export function Laundry({ request, me, roster = [], tick = 0, focusId = null, se
   return <div className="laundry">
     <datalist id="laundry-hk">{roster.map((name) => <option key={name} value={name} />)}</datalist>
     <div className="heading"><div><h2>Guest laundry</h2><p className="muted">Every guest bag from the room to the laundry and back: who handled it and when. Express is due back {data.rules.dueHours.express} hours after the laundry receives it, Standard {data.rules.dueHours.standard} hours. Reminders every {data.rules.remindMinutes.express} min (Express) or {data.rules.remindMinutes.standard} min (Standard) until it is returned.</p></div></div>
+    <div className="segmented laundry-view" role="tablist" aria-label="Guest laundry">{[['now', 'Now'], ['history', 'History']].map(([key, label]) => <button type="button" role="tab" key={key} aria-selected={view === key} className={view === key ? 'active' : ''} onClick={() => setView(key)}>{label}</button>)}</div>
+    {view === 'history' ? <LaundryHistory request={request} saveExport={saveExport} rules={data.rules} tick={tick} setMessage={setMessage} /> : <>
     <div className="laundry-stats">
       <div className="panel"><small>Open bags</small><strong>{open.length}</strong><small className="muted">{plural(open.reduce((sum, bag) => sum + bag.pieces, 0), 'piece')}</small></div>
       <div className={`panel ${counts.overdue ? 'late' : ''}`}><small>Overdue</small><strong>{counts.overdue}</strong><small className="muted">{dueSoon} due in the next 2 hours</small></div>
@@ -193,5 +195,6 @@ export function Laundry({ request, me, roster = [], tick = 0, focusId = null, se
       </section>
     </div>
     <Handovers data={data} me={me} request={request} reload={load} />
+    </>}
   </div>;
 }

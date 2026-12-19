@@ -1,0 +1,81 @@
+import { useEffect, useState } from 'react';
+import { PeriodPicker } from '../../components/PeriodPicker';
+import { Empty } from '../../components/ui';
+import { Icon } from '../../components/icons';
+import { plural } from '../../lib/format';
+import { periodRange, periodText } from '../../lib/period';
+import { StepList, itemList } from './BagParts';
+
+// Guest laundry history: every bag logged in a period, with totals, a search and (managers, the laundry manager) an Excel
+// copy. A bag belongs to the day it was logged. Tap a bag for each step, who did it and when.
+const PAGE = 50;
+const RESULT = { on_time: 'On time', late: 'Late', open: 'Not returned yet', overdue: 'Overdue' };
+const stamp = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
+export function LaundryHistory({ request, saveExport, rules, tick = 0, setMessage = () => {} }) {
+  const [when, setWhen] = useState({ period: 'this_month', from: '', to: '' });
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [open, setOpen] = useState(null);
+  const [limit, setLimit] = useState(PAGE);
+  const { from, to } = periodRange(when.period, when.from, when.to);
+  useEffect(() => {
+    let live = true;
+    request(`/laundry/history?from=${from}&to=${to}`).then((result) => { if (live) { setData(result); setError(''); } }).catch((problem) => { if (live) setError(problem.message || 'Could not load the history.'); });
+    return () => { live = false; };
+  }, [from, to, tick]);
+  useEffect(() => { setLimit(PAGE); }, [from, to, search]);
+
+  const term = search.trim().toLowerCase();
+  const people = (bag) => [bag.collectedBy, bag.deliveredBy, ...bag.history.map((row) => row.byName)].filter(Boolean).join(' ');
+  const shown = (data?.bags || []).filter((bag) => !term || `${bag.room} ${bag.number} ${people(bag)}`.toLowerCase().includes(term));
+  const totals = data?.totals;
+  const label = periodText(when.period, when.from, when.to);
+
+  const excel = async () => {
+    setMessage('Preparing Excel export…');
+    try {
+      const { utils, write } = await import('xlsx');
+      const book = utils.book_new();
+      const summary = [['Guest laundry', label], ...(term ? [['Only bags matching', search.trim()]] : []), [], ['Totals for the whole period', ''], ['Bags', totals.bags], ['Pieces', totals.pieces], ['Express', totals.express], ['Standard', totals.standard], ['Returned on time', totals.onTime], ['Returned late', totals.late], ['Not returned yet', totals.open]];
+      const rows = shown.map((bag) => ({
+        Bag: bag.number, Room: bag.room, Service: rules.services[bag.service] || bag.service, Speed: rules.speeds[bag.speed] || bag.speed, Pieces: bag.pieces, Items: itemList(bag.items), Notes: bag.notes || '',
+        Status: rules.steps[bag.status], Result: RESULT[bag.result], 'Collected by': bag.collectedBy, 'Logged by': bag.createdByName, 'Logged at': stamp(bag.createdAt),
+        'Received by': bag.receivedByName || '', 'Received at': stamp(bag.receivedAt), 'Due back': stamp(bag.dueAt),
+        'Handed out by': bag.handedOutByName || '', 'Taken to room by': bag.deliveredBy || '', 'Returned at': stamp(bag.returnedAt), 'Marked returned by': bag.returnedByName || ''
+      }));
+      const summarySheet = utils.aoa_to_sheet(summary); summarySheet['!cols'] = [{ wch: 28 }, { wch: 40 }];
+      const bagSheet = utils.json_to_sheet(rows); bagSheet['!cols'] = [6, 8, 13, 10, 8, 34, 26, 26, 16, 18, 18, 20, 18, 20, 20, 18, 18, 20, 18].map((wch) => ({ wch }));
+      utils.book_append_sheet(book, summarySheet, 'Summary');
+      utils.book_append_sheet(book, bagSheet, 'Bags');
+      await saveExport(new Blob([write(book, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `guest-laundry-${from || 'start'}-to-${to || 'today'}.xlsx`);
+    } catch (problem) { setMessage(`Excel export failed: ${problem.message}`); }
+  };
+
+  return <section className="laundry-past">
+    <div className="laundry-past-bar"><PeriodPicker {...when} onChange={setWhen} label="History period" /><span className="muted">{label}</span>
+      {data?.canExport && <button type="button" className="secondary" disabled={!shown.length} onClick={excel}><Icon name="download" size={16} />Excel</button>}</div>
+    {error ? <Empty text={error} /> : !data ? <Empty text="Loading the history…" /> : <>
+      <div className="laundry-stats">
+        <div className="panel"><small>Bags</small><strong>{totals.bags}</strong><small className="muted">{plural(totals.pieces, 'piece')}</small></div>
+        <div className="panel"><small>Express · Standard</small><strong>{totals.express} · {totals.standard}</strong><small className="muted">bags of each</small></div>
+        <div className="panel"><small>Returned on time</small><strong>{totals.onTime}</strong><small className="muted">{totals.onTime + totals.late ? `${Math.round((totals.onTime / (totals.onTime + totals.late)) * 100)}% of returned bags` : 'none returned yet'}</small></div>
+        <div className={`panel ${totals.late ? 'late' : ''}`}><small>Returned late</small><strong>{totals.late}</strong><small className="muted">{totals.open} not returned yet</small></div>
+      </div>
+      <section className="panel laundry-list">
+        <label className="quick-search-field"><Icon name="search" size={18} /><input type="search" placeholder="Room, bag no. or person" aria-label="Search history" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
+        {term && <small className="muted">{shown.length} of {plural(totals.bags, 'bag')}</small>}
+        {shown.length ? <div className="laundry-past-list">{shown.slice(0, limit).map((bag) => <article key={bag.id} className="laundry-past-row">
+          <button type="button" aria-expanded={open === bag.id} onClick={() => setOpen(open === bag.id ? null : bag.id)}>
+            <span className="laundry-past-main"><b>Room {bag.room}</b><small>bag {bag.number} · {stamp(bag.createdAt)} · {rules.services[bag.service]} · {plural(bag.pieces, 'piece')}</small></span>
+            {bag.speed === 'express' && <span className="laundry-speed express">Express</span>}
+            <span className={`laundry-result ${bag.result}`}>{RESULT[bag.result]}</span>
+          </button>
+          {open === bag.id && <div className="laundry-past-detail"><p className="laundry-items"><b>{plural(bag.pieces, 'piece')}</b>: {itemList(bag.items)}</p>{bag.notes && <p className="laundry-note">“{bag.notes}”</p>}{bag.dueAt && <p className="laundry-items">Due back {stamp(bag.dueAt)}{bag.returnedAt ? ` · returned ${stamp(bag.returnedAt)}` : ''}</p>}<StepList bag={bag} rules={rules} /></div>}
+        </article>)}</div> : <Empty text={term ? 'No bag matches in this period. Try a longer period, like All time.' : 'No guest bags in this period.'} />}
+        {shown.length > limit && <button type="button" className="text" onClick={() => setLimit(limit + PAGE)}>Show more ({shown.length - limit} left)</button>}
+      </section>
+    </>}
+  </section>;
+}
