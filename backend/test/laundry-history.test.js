@@ -39,7 +39,7 @@ const history = (query, token = manager) => server.call('GET', `/api/laundry/his
 test('a month shows its bags newest first, with totals, without deleted ones', async () => {
   const { body } = await history('?from=2026-03-01&to=2026-03-31');
   assert.deepEqual(body.bags.map((bag) => [bag.number, bag.result]), [[5, 'overdue'], [2, 'late'], [1, 'on_time']]);
-  assert.deepEqual(body.totals, { bags: 3, pieces: 5, express: 1, standard: 2, onTime: 1, late: 1, open: 1 });
+  assert.deepEqual(body.totals, { bags: 3, pieces: 5, express: 1, standard: 2, onTime: 1, late: 1, open: 1, declinedBags: 0, declinedPieces: 0 });
   const live = (await server.call('GET', '/api/laundry', { token: manager })).body.bags.map((bag) => bag.number);
   assert.deepEqual(live, [5, 6], 'the live list still shows only open and recent bags');
 });

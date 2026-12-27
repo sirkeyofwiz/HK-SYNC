@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Empty } from '../../components/ui';
 import { Icon } from '../../components/icons';
 import { plural } from '../../lib/format';
-import { StepList, itemList, when } from './BagParts';
+import { DeclinedList, StepList, itemList, when } from './BagParts';
 import { LaundryHistory } from './LaundryHistory';
 
 // Guest laundry: log a guest bag when it leaves the room, then each step until it is back in the room, with who did it
@@ -23,9 +23,11 @@ function Due({ bag, now }) {
 }
 
 // The + / − counters for the items in a bag (used when logging a bag and when correcting one).
-function ItemCounts({ items, rules, setItems }) {
-  const count = (item, by) => setItems((current) => ({ ...current, [item]: Math.max(0, Math.min(200, (current[item] || 0) + by)) }));
-  return <div className="laundry-counts">{rules.items.map((item) => <div className="laundry-count" key={item}><span>{item}</span><button type="button" className="secondary" aria-label={`One less ${item}`} disabled={!items[item]} onClick={() => count(item, -1)}>−</button><b>{items[item] || 0}</b><button type="button" className="secondary" aria-label={`One more ${item}`} onClick={() => count(item, 1)}>+</button></div>)}</div>;
+// With `max` ({ Shirt: 2 }) only those items show, up to that many of each (used when declining).
+function ItemCounts({ items, rules, setItems, max = null }) {
+  const most = (item) => (max ? max[item] : 200);
+  const count = (item, by) => setItems((current) => ({ ...current, [item]: Math.max(0, Math.min(most(item), (current[item] || 0) + by)) }));
+  return <div className="laundry-counts">{(max ? Object.keys(max) : rules.items).map((item) => <div className="laundry-count" key={item}><span>{item}{max ? <small className="muted"> of {max[item]}</small> : null}</span><button type="button" className="secondary" aria-label={`One less ${item}`} disabled={!items[item]} onClick={() => count(item, -1)}>−</button><b>{items[item] || 0}</b><button type="button" className="secondary" aria-label={`One more ${item}`} disabled={(items[item] || 0) >= most(item)} onClick={() => count(item, 1)}>+</button></div>)}</div>;
 }
 
 // Correct a bag that was logged wrong: room, service, Standard/Express, housekeeper, items, note.
@@ -57,10 +59,36 @@ function EditBag({ bag, rules, save, cancel }) {
   </form>;
 }
 
-function BagCard({ bag, rules, now, focused, act, remove, update, canDelete, meId }) {
+// The laundry refuses some pieces, or the whole bag: which ones and why. They go back to the room with the bag.
+function DeclineForm({ bag, rules, save, cancel }) {
+  const left = Object.fromEntries(Object.entries(bag.items).map(([name, count]) => [name, count - (bag.declined || []).reduce((sum, row) => sum + (row.items[name] || 0), 0)]).filter(([, count]) => count > 0));
+  const [items, setItems] = useState({});
+  const [reason, setReason] = useState('');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const total = Object.values(items).reduce((sum, value) => sum + value, 0);
+  const submit = async (event) => {
+    event.preventDefault(); setError('');
+    if (!total) return setError('Choose at least one piece to decline.');
+    setSaving(true);
+    try { await save({ items, reason, note }); } catch (problem) { setError(problem.message || 'Could not save.'); setSaving(false); }
+  };
+  return <form className="laundry-edit laundry-decline" onSubmit={submit}>
+    <div className="laundry-decline-head"><p className="kicker">WHICH PIECES DOES THE LAUNDRY DECLINE?</p><button type="button" className="text" onClick={() => setItems({ ...left })}>Whole bag</button></div>
+    <ItemCounts items={items} rules={rules} setItems={setItems} max={left} />
+    <label>Reason<select value={reason} onChange={(e) => setReason(e.target.value)} required><option value="">Choose the reason</option>{Object.entries(rules.declineReasons).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+    <label>Note{reason === 'other' ? '' : ' (optional)'}<textarea rows={2} maxLength={200} placeholder="e.g. hole in the left sleeve" value={note} onChange={(e) => setNote(e.target.value)} required={reason === 'other'} /></label>
+    {error && <p className="error-text" role="alert">{error}</p>}
+    <div className="laundry-actions"><button className="primary" disabled={saving}>{saving ? 'Saving…' : total ? `Decline ${plural(total, 'piece')}` : 'Decline'}</button><button type="button" className="secondary" onClick={cancel} disabled={saving}>Cancel</button></div>
+  </form>;
+}
+
+function BagCard({ bag, rules, now, focused, act, remove, update, decline, undoDecline, canDelete, meId }) {
   const [hkName, setHkName] = useState('');
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [declining, setDeclining] = useState(false);
   const ref = useRef(null);
   useEffect(() => { if (focused && ref.current) ref.current.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, [focused]);
   const step = async (to) => { setBusy(true); try { await act(bag, to, hkName); setHkName(''); } finally { setBusy(false); } };
@@ -70,6 +98,7 @@ function BagCard({ bag, rules, now, focused, act, remove, update, canDelete, meI
   // Laundry staff and supervisors can delete only a bag they logged that the laundry has not received yet.
   const deletable = canDelete || (bag.createdById === meId && !bag.receivedAt);
   const editable = canDelete || bag.status !== 'returned';
+  const atHand = !['out', 'returned'].includes(bag.status);
   if (editing) return <article ref={ref} className="laundry-bag editing"><EditBag bag={bag} rules={rules} cancel={() => setEditing(false)} save={async (form) => { await update(bag, form); setEditing(false); }} /></article>;
   return <article ref={ref} className={`laundry-bag ${bag.overdue ? 'late' : ''} ${focused ? 'focused' : ''}`}>
     <div className="laundry-bag-head">
@@ -78,15 +107,18 @@ function BagCard({ bag, rules, now, focused, act, remove, update, canDelete, meI
     </div>
     <p className="laundry-items">{rules.services[bag.service]} · <b>{plural(bag.pieces, 'piece')}</b>: {itemList(bag.items)}</p>
     {bag.notes && <p className="laundry-note">“{bag.notes}”</p>}
-    <div className="laundry-status"><span className={`laundry-step ${bag.status}`}>{bag.statusLabel}</span><Due bag={bag} now={now} /></div>
+    <DeclinedList bag={bag} rules={rules} undo={(row) => atHand && (canDelete || row.byId === meId) ? () => undoDecline(bag, row) : null} />
+    <div className="laundry-status"><span className={`laundry-step ${bag.allDeclined ? 'declined' : bag.status}`}>{bag.statusLabel}</span><Due bag={bag} now={now} /></div>
     <StepList bag={bag} rules={rules} />
-    {next.length > 0 && <div className="laundry-actions">
+    {declining && <DeclineForm bag={bag} rules={rules} cancel={() => setDeclining(false)} save={async (form) => { await decline(bag, form); setDeclining(false); }} />}
+    {next.length > 0 && !declining && <div className="laundry-actions">
       {next.some(needsName) && <input list="laundry-hk" placeholder={bag.status === 'ready' ? 'Housekeeper taking it to the room' : 'Housekeeper who took it to the room'} aria-label="Housekeeper" value={hkName} onChange={(e) => setHkName(e.target.value)} />}
       {next.map((to, index) => <button type="button" key={to} className={index === next.length - 1 ? 'primary' : 'secondary'} disabled={busy || (needsName(to) && !hkName.trim())} onClick={() => step(to)}>{STEP_BUTTON[to]}</button>)}
     </div>}
     {(editable || deletable) && <div className="laundry-manage">
       {bag.editedAt && <small className="muted">Edited by {bag.editedByName} · {when(bag.editedAt)}</small>}
       {editable && <button type="button" className="text laundry-edit-button" onClick={() => setEditing(true)}><Icon name="edit" size={15} />Edit</button>}
+      {atHand && !bag.allDeclined && !declining && <button type="button" className="text laundry-edit-button" onClick={() => setDeclining(true)}><Icon name="alert" size={15} />Decline pieces</button>}
       {deletable && <button type="button" className="text laundry-delete" onClick={() => remove(bag)}><Icon name="trash" size={15} />Delete</button>}
     </div>}
   </article>;
@@ -123,7 +155,27 @@ function NewBag({ rules, create }) {
   </form>;
 }
 
+// Correct a handover already sent. The open bags kept with it do not change.
+function EditHandover({ row, data, request, done, cancel }) {
+  const [form, setForm] = useState({ shift: row.shift, toId: row.toId || '', notes: row.notes || '' });
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const people = data.staff.filter((person) => person.id !== row.fromId);
+  const submit = async (event) => {
+    event.preventDefault(); setError(''); setSaving(true);
+    try { await request(`/laundry/handovers/${row.id}`, { method: 'PATCH', body: JSON.stringify({ shift: form.shift, notes: form.notes, ...(form.toId ? { toId: form.toId } : {}) }) }); await done(); } catch (problem) { setError(problem.message || 'Could not save the changes.'); setSaving(false); }
+  };
+  return <form className="laundry-handover-form editing" onSubmit={submit}>
+    <label>Shift<select value={form.shift} onChange={(e) => setForm({ ...form, shift: e.target.value })}>{Object.entries(data.rules.shifts).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+    <label>To<select value={form.toId} onChange={(e) => setForm({ ...form, toId: e.target.value })}>{!people.some((person) => person.id === row.toId) && <option value={row.toId || ''}>{row.toName}</option>}{people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+    <label className="wide">Notes<textarea rows={3} maxLength={1000} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></label>
+    {error && <p className="error-text" role="alert">{error}</p>}
+    <div className="laundry-actions"><button className="primary" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button><button type="button" className="secondary" onClick={cancel} disabled={saving}>Cancel</button></div>
+  </form>;
+}
+
 function Handovers({ data, me, request, reload }) {
+  const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({ shift: 'morning', toId: '', notes: '' });
   const [error, setError] = useState('');
   const [open, setOpen] = useState(null);
@@ -144,8 +196,14 @@ function Handovers({ data, me, request, reload }) {
     </form>}
     {data.handovers.length ? <div className="laundry-handover-list">{data.handovers.map((row) => <div key={row.id} className="laundry-handover">
       <button type="button" className="text" onClick={() => setOpen(open === row.id ? null : row.id)} aria-expanded={open === row.id}><b>{row.fromName} → {row.toName}</b><small className="muted"> · {data.rules.shifts[row.shift]} · {when(row.createdAt)} · {plural(row.bags.length, 'open bag')}</small></button>
-      {row.notes && <p className="laundry-note">“{row.notes}”</p>}
-      {open === row.id && <ul>{row.bags.map((bag) => <li key={bag.id}>Room {bag.room} · bag {bag.number} · {bag.speed === 'express' ? 'Express' : 'Standard'} · {plural(bag.pieces, 'piece')} · {data.rules.steps[bag.status]}</li>)}{!row.bags.length && <li className="muted">No open bags.</li>}</ul>}
+      {editing === row.id ? <EditHandover row={row} data={data} request={request} cancel={() => setEditing(null)} done={async () => { await reload(); setEditing(null); }} /> : <>
+        {row.notes && <p className="laundry-note">“{row.notes}”</p>}
+        {(row.editedAt || row.fromId === me.id || data.canDelete) && <div className="laundry-handover-tools">
+          {row.editedAt && <small className="muted">Edited by {row.editedByName} · {when(row.editedAt)}</small>}
+          {(row.fromId === me.id || data.canDelete) && <button type="button" className="text laundry-edit-button" onClick={() => setEditing(row.id)}><Icon name="edit" size={15} />Edit</button>}
+        </div>}
+      </>}
+      {open === row.id && <ul>{row.bags.map((bag) => <li key={bag.id}>Room {bag.room} · bag {bag.number} · {bag.speed === 'express' ? 'Express' : 'Standard'} · {plural(bag.pieces, 'piece')}{bag.declinedPieces ? ` (${bag.declinedPieces} declined)` : ''} · {bag.statusLabel || data.rules.steps[bag.status]}</li>)}{!row.bags.length && <li className="muted">No open bags.</li>}</ul>}
     </div>)}</div> : <Empty text="No laundry handovers in the last two weeks." />}
   </section>;
 }
@@ -173,6 +231,8 @@ export function Laundry({ request, saveExport, me, roster = [], tick = 0, focusI
   const act = async (bag, to, hkName) => { try { await request(`/laundry/bags/${bag.id}/step`, { method: 'POST', body: JSON.stringify({ to, hkName }) }); await load(); } catch (problem) { setMessage(problem.message); } };
   const remove = async (bag) => { if (!window.confirm(`Delete bag ${bag.number} for room ${bag.room}? It will no longer show in Guest laundry.`)) return; try { await request(`/laundry/bags/${bag.id}`, { method: 'DELETE' }); setMessage(`Bag ${bag.number} for room ${bag.room} deleted.`); await load(); } catch (problem) { setMessage(problem.message); } };
   const update = async (bag, form) => { const result = await request(`/laundry/bags/${bag.id}`, { method: 'PATCH', body: JSON.stringify(form) }); setMessage(`Bag ${result.bag.number} for room ${result.bag.room} updated.`); await load(); };
+  const decline = async (bag, form) => { await request(`/laundry/bags/${bag.id}/decline`, { method: 'POST', body: JSON.stringify(form) }); setMessage(`Declined laundry saved for room ${bag.room}. Everyone on Guest laundry has been told.`); await load(); };
+  const undoDecline = async (bag, row) => { if (!window.confirm(`Cancel this decline? The laundry will do ${itemList(row.items)} for room ${bag.room} after all.`)) return; try { await request(`/laundry/bags/${bag.id}/decline/${row.id}`, { method: 'DELETE' }); await load(); } catch (problem) { setMessage(problem.message); } };
   const dueSoon = open.filter((bag) => bag.dueAt && !bag.overdue && Date.parse(bag.dueAt) - now < 2 * 60 * 60 * 1000).length;
   const returnedToday = bags.filter((bag) => bag.status === 'returned' && isToday(bag.returnedAt));
   return <div className="laundry">
@@ -191,7 +251,7 @@ export function Laundry({ request, saveExport, me, roster = [], tick = 0, focusI
       <section className="panel laundry-list">
         <div className="segmented laundry-tabs" role="tablist" aria-label="Bags">{TABS.filter(([key]) => key !== 'out' || counts.out > 0 || tab === 'out').map(([key, label]) => <button type="button" role="tab" key={key} aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label} <span className="tab-count">{counts[key]}</span></button>)}</div>
         <label className="quick-search-field"><Icon name="search" size={18} /><input type="search" placeholder="Room, bag no. or housekeeper" aria-label="Search bags" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
-        {shown.length ? <div className="laundry-bags">{shown.map((bag) => <BagCard key={bag.id} bag={bag} rules={data.rules} now={now} focused={bag.id === focusId} act={act} remove={remove} update={update} canDelete={data.canDelete} meId={me.id} />)}</div>
+        {shown.length ? <div className="laundry-bags">{shown.map((bag) => <BagCard key={bag.id} bag={bag} rules={data.rules} now={now} focused={bag.id === focusId} act={act} remove={remove} update={update} decline={decline} undoDecline={undoDecline} canDelete={data.canDelete} meId={me.id} />)}</div>
           : <Empty text={tab === 'open' && !term ? 'No guest bags right now. Log one when you collect it from a room.' : 'No bags here.'} />}
       </section>
     </div>
