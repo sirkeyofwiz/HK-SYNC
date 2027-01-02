@@ -26,10 +26,14 @@
 //
 // Laundry staff also hand over between shifts (morning → afternoon): the open bags at that moment are kept with the note.
 // The sender and managers can correct the shift, the receiver and the notes afterwards; the kept bags never change.
+//
+// Pieces come from the hotel's paper Laundry List (laundryList.js): who it is for, the piece and the service.
+// Bags from before 2027 have plain pieces ("Shirt") and one service for the whole bag.
 import { randomUUID } from 'node:crypto';
+import { LAUNDRY_LIST, LIST_ITEMS, LIST_SERVICES } from './laundryList.js';
 
 export const LAUNDRY_ITEMS = ['Shirt', 'T-shirt', 'Trousers', 'Shorts', 'Dress', 'Skirt', 'Jacket', 'Suit', 'Sweater', 'Underwear', 'Socks', 'Pyjamas', 'Swimwear', 'Other'];
-export const LAUNDRY_SERVICES = { wash_iron: 'Wash & iron', wash_fold: 'Wash & fold', iron: 'Iron only', dry_clean: 'Dry clean' };
+export const LAUNDRY_SERVICES = { wash_iron: 'Wash & iron', wash_fold: 'Wash & fold', iron: 'Iron only', dry_clean: 'Dry cleaning', laundry: 'Laundry', pressing: 'Pressing', mixed: 'Mixed services' };
 export const LAUNDRY_SPEEDS = { standard: 'Standard', express: 'Express' };
 export const LAUNDRY_STEPS = ['collected', 'received', 'washing', 'ready', 'out', 'returned'];
 const AT_LAUNDRY = ['received', 'washing', 'ready'];
@@ -51,6 +55,11 @@ const itemText = (items) => Object.entries(items).map(([name, count]) => `${coun
 // Pieces declined so far, per item.
 const declinedItems = (bag) => { const sum = {}; for (const row of bag.declined || []) for (const [name, count] of Object.entries(row.items)) sum[name] = (sum[name] || 0) + count; return sum; };
 const allDeclined = (bag) => Boolean(bag.declined?.length) && pieces(declinedItems(bag)) >= pieces(bag.items);
+// The bag's service follows its pieces.
+function setService(bag) {
+  const kinds = [...new Set(Object.keys(bag.items).map((name) => LIST_ITEMS.get(name) || 'old'))];
+  if (kinds.length > 1) bag.service = 'mixed'; else if (kinds[0] !== 'old') bag.service = kinds[0];
+}
 const isOpen = (bag) => !bag.voided && bag.status !== 'returned';
 // "At the laundry" for reminders: received and not yet back with the guest.
 const remindable = (bag) => isOpen(bag) && bag.receivedAt;
@@ -86,7 +95,7 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'Count the items in the bag.' };
     const items = {};
     for (const [name, value] of Object.entries(raw)) {
-      if (!LAUNDRY_ITEMS.includes(name)) return { error: `Unknown item: ${clean(name, 30)}.` };
+      if (!LIST_ITEMS.has(name) && !LAUNDRY_ITEMS.includes(name)) return { error: `Unknown item: ${clean(name, 30)}.` };
       const count = Number(value);
       if (!Number.isInteger(count) || count < 0 || count > MAX_PIECES) return { error: `${name}: enter a whole number from 0 to ${MAX_PIECES}.` };
       if (count) items[name] = count;
@@ -132,7 +141,7 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
     return res.json({
       bags: list, handovers: recent,
       staff: users().filter((user) => user.active !== false && user.role === 'laundry').map((user) => ({ id: user.id, name: user.name })),
-      rules: { items: LAUNDRY_ITEMS, services: LAUNDRY_SERVICES, speeds: LAUNDRY_SPEEDS, steps: STEP_LABELS, declineReasons: DECLINE_REASONS, dueHours: DUE_HOURS, shifts: SHIFTS, remindMinutes: { express: remindEvery.express / 60000, standard: remindEvery.standard / 60000 } },
+      rules: { list: LAUNDRY_LIST, listServices: LIST_SERVICES, services: LAUNDRY_SERVICES, speeds: LAUNDRY_SPEEDS, steps: STEP_LABELS, declineReasons: DECLINE_REASONS, dueHours: DUE_HOURS, shifts: SHIFTS, remindMinutes: { express: remindEvery.express / 60000, standard: remindEvery.standard / 60000 } },
       canDelete: MANAGER_ROLES.includes(req.laundryUser.role)
     });
   });
@@ -160,20 +169,22 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
     const body = req.body || {};
     const room = clean(body.room, 12);
     if (!room) return res.status(400).json({ message: 'Enter the room number.' });
-    if (!LAUNDRY_SERVICES[body.service]) return res.status(400).json({ message: 'Choose the service the guest asked for.' });
     if (!LAUNDRY_SPEEDS[body.speed]) return res.status(400).json({ message: 'Choose Standard or Express.' });
     const stage = body.stage === 'received' ? 'received' : 'collected';
     const collectedBy = clean(body.collectedBy);
     if (!collectedBy) return res.status(400).json({ message: 'Enter the housekeeper who brought the bag from the room.' });
     const { items, error } = readItems(body.items);
     if (error) return res.status(400).json({ message: error });
+    // Only a page opened before the list came still sends one service for plain pieces.
+    if (Object.keys(items).some((name) => !LIST_ITEMS.has(name)) && !LAUNDRY_SERVICES[body.service]) return res.status(400).json({ message: 'Choose the service the guest asked for.' });
     const at = iso();
     const user = req.laundryUser;
     const bag = {
-      id: randomUUID(), number: nextNumber(), room, service: body.service, speed: body.speed, items, notes: clean(body.notes, 300),
+      id: randomUUID(), number: nextNumber(), room, guestName: clean(body.guestName), listNo: clean(body.listNo, 20), service: body.service, speed: body.speed, items, notes: clean(body.notes, 300),
       status: stage, collectedBy, collectedAt: at, createdAt: at, createdById: user.id, createdByName: user.name,
       history: [{ step: 'collected', at, byId: user.id, byName: user.name, hkName: collectedBy }]
     };
+    setService(bag);
     if (stage === 'received') {
       if (user.role !== 'laundry' && !MANAGER_ROLES.includes(user.role) && user.role !== 'supervisor') return res.status(403).json({ message: 'Not allowed.' });
       receive(bag, user, at);
@@ -238,8 +249,11 @@ export function registerLaundry(app, { database, authMiddleware, users, findUser
     if ('collectedBy' in body) { change.collectedBy = clean(body.collectedBy); if (!change.collectedBy) return res.status(400).json({ message: 'Enter the housekeeper who brought the bag from the room.' }); }
     if ('items' in body) { const { items, error } = readItems(body.items); if (error) return res.status(400).json({ message: error }); change.items = items; }
     if ('notes' in body) change.notes = clean(body.notes, 300);
+    if ('guestName' in body) change.guestName = clean(body.guestName);
+    if ('listNo' in body) change.listNo = clean(body.listNo, 20);
     if (change.items && Object.entries(declinedItems(bag)).some(([name, count]) => (change.items[name] || 0) < count)) return res.status(400).json({ message: `The laundry declined ${itemText(declinedItems(bag))}. Cancel the decline before counting fewer.` });
     Object.assign(bag, change);
+    if (change.items || change.service) setService(bag);
     if (change.items) settleDeclined(bag);
     // Standard ↔ Express moves the due time (counted from when the laundry received it).
     if (change.speed && bag.receivedAt) {
