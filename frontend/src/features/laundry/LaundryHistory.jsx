@@ -30,7 +30,7 @@ export function LaundryHistory({ request, saveExport, rules, tick = 0, setMessag
 
   const term = search.trim().toLowerCase();
   const people = (bag) => [bag.collectedBy, bag.deliveredBy, ...bag.history.map((row) => row.byName)].filter(Boolean).join(' ');
-  const shown = (data?.bags || []).filter((bag) => (!onlyDeclined || bag.declinedPieces > 0) && (!term || `${bag.room} ${bag.number} ${people(bag)}`.toLowerCase().includes(term)));
+  const shown = (data?.bags || []).filter((bag) => (!onlyDeclined || bag.declinedPieces > 0) && (!term || `${bag.room} ${bag.number} ${bag.guestName || ''} ${bag.listNo || ''} ${people(bag)}`.toLowerCase().includes(term)));
   const totals = data?.totals;
   // Pieces declined per reason in the whole period, most first.
   const reasons = Object.entries((data?.bags || []).flatMap((bag) => bag.declined || []).reduce((sum, row) => ({ ...sum, [row.reason]: (sum[row.reason] || 0) + Object.values(row.items).reduce((a, b) => a + b, 0) }), {})).sort((a, b) => b[1] - a[1]);
@@ -43,13 +43,13 @@ export function LaundryHistory({ request, saveExport, rules, tick = 0, setMessag
       const book = utils.book_new();
       const summary = [['Guest laundry', label], ...(term ? [['Only bags matching', search.trim()]] : []), ...(onlyDeclined ? [['Only bags with declined pieces', '']] : []), [], ['Totals for the whole period', ''], ['Bags', totals.bags], ['Pieces', totals.pieces], ['Express', totals.express], ['Standard', totals.standard], ['Sent back on time', totals.onTime], ['Sent back late', totals.late], ['Not sent back yet', totals.open], ['Bags with declined pieces', totals.declinedBags], ['Pieces declined by the laundry', totals.declinedPieces], ...reasons.map(([key, count]) => [`   ${rules.declineReasons[key]}`, count])];
       const rows = shown.map((bag) => ({
-        Bag: bag.number, Room: bag.room, Service: rules.services[bag.service] || bag.service, Speed: rules.speeds[bag.speed] || bag.speed, Pieces: bag.pieces, Items: itemList(bag.items), Declined: bag.declinedPieces || '', Notes: bag.notes || '',
+        Bag: bag.number, Room: bag.room, Guest: bag.guestName || '', 'List no.': bag.listNo || '', Service: rules.services[bag.service] || bag.service, Speed: rules.speeds[bag.speed] || bag.speed, Pieces: bag.pieces, Items: itemList(bag.items), Declined: bag.declinedPieces || '', Notes: bag.notes || '',
         Status: bag.statusLabel, Result: RESULT[bag.result], 'Collected by': bag.collectedBy, 'Logged by': bag.createdByName, 'Logged at': stamp(bag.createdAt),
         'Received by': bag.receivedByName || '', 'Received at': stamp(bag.receivedAt), 'Due back': stamp(bag.dueAt),
         'Handed out by': bag.handedOutByName || '', 'Taken to room by': bag.deliveredBy || '', 'Sent back at': stamp(bag.returnedAt), 'Finished by': bag.returnedByName || ''
       }));
       const summarySheet = utils.aoa_to_sheet(summary); summarySheet['!cols'] = [{ wch: 28 }, { wch: 40 }];
-      const bagSheet = utils.json_to_sheet(rows); bagSheet['!cols'] = [6, 8, 13, 10, 8, 34, 9, 26, 26, 16, 18, 18, 20, 18, 20, 20, 18, 18, 20, 18].map((wch) => ({ wch }));
+      const bagSheet = utils.json_to_sheet(rows); bagSheet['!cols'] = [6, 8, 20, 10, 14, 10, 8, 50, 9, 26, 26, 16, 18, 18, 20, 18, 20, 20, 18, 18, 20, 18].map((wch) => ({ wch }));
       utils.book_append_sheet(book, summarySheet, 'Summary');
       utils.book_append_sheet(book, bagSheet, 'Bags');
       const declined = shown.flatMap((bag) => (bag.declined || []).map((row) => ({ Bag: bag.number, Room: bag.room, Pieces: Object.values(row.items).reduce((a, b) => a + b, 0), Items: itemList(row.items), Reason: rules.declineReasons[row.reason], Note: row.note, 'Declined by': row.byName, 'Declined at': stamp(row.at), 'Taken back by': bag.deliveredBy || '', 'Sent back at': stamp(bag.returnedAt) })));
@@ -70,17 +70,17 @@ export function LaundryHistory({ request, saveExport, rules, tick = 0, setMessag
         <div className="panel"><small>Declined</small><strong>{totals.declinedPieces}</strong><small className="muted">{totals.declinedBags ? `pieces in ${plural(totals.declinedBags, 'bag')}` : 'no pieces declined'}</small></div>
       </div>
       <section className="panel laundry-list">
-        <label className="quick-search-field"><Icon name="search" size={18} /><input type="search" placeholder="Room, bag no. or person" aria-label="Search history" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
+        <label className="quick-search-field"><Icon name="search" size={18} /><input type="search" placeholder="Room, guest, list no. or person" aria-label="Search history" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
         {(totals.declinedBags > 0 || onlyDeclined) && <div className="laundry-declined-bar"><button type="button" className="secondary" aria-pressed={onlyDeclined} onClick={() => setOnlyDeclined(!onlyDeclined)}>{onlyDeclined ? 'Show all bags' : 'Show only declined'}</button><small className="muted">{reasons.map(([key, count]) => `${rules.declineReasons[key]}: ${count}`).join(' · ')}</small></div>}
         {(term || onlyDeclined) && <small className="muted">{shown.length} of {plural(totals.bags, 'bag')}</small>}
         {shown.length ? <div className="laundry-past-list">{shown.slice(0, limit).map((bag) => <article key={bag.id} className="laundry-past-row">
           <button type="button" aria-expanded={open === bag.id} onClick={() => setOpen(open === bag.id ? null : bag.id)}>
-            <span className="laundry-past-main"><b>Room {bag.room}</b><small>bag {bag.number} · {stamp(bag.createdAt)} · {rules.services[bag.service]} · {plural(bag.pieces, 'piece')}</small></span>
+            <span className="laundry-past-main"><b>Room {bag.room}</b><small>{bag.guestName ? `${bag.guestName} · ` : ''}bag {bag.number} · {stamp(bag.createdAt)} · {rules.services[bag.service]} · {plural(bag.pieces, 'piece')}</small></span>
             {bag.speed === 'express' && <span className="laundry-speed express">Express</span>}
             {bag.declinedPieces > 0 && bag.result !== 'declined' && <span className="laundry-result declined">{bag.declinedPieces} declined</span>}
             <span className={`laundry-result ${bag.result}`}>{RESULT[bag.result]}</span>
           </button>
-          {open === bag.id && <div className="laundry-past-detail"><p className="laundry-items"><b>{plural(bag.pieces, 'piece')}</b>: {itemList(bag.items)}</p>{bag.notes && <p className="laundry-note">“{bag.notes}”</p>}<DeclinedList bag={bag} rules={rules} />{bag.dueAt && <p className="laundry-items">Due back {stamp(bag.dueAt)}{bag.returnedAt ? ` · ${bag.sentToRoom ? 'sent to room' : 'returned'} ${stamp(bag.returnedAt)}` : ''}</p>}<StepList bag={bag} rules={rules} /></div>}
+          {open === bag.id && <div className="laundry-past-detail"><p className="laundry-items"><b>{plural(bag.pieces, 'piece')}</b>: {itemList(bag.items)}{bag.listNo ? ` · list no. ${bag.listNo}` : ''}</p>{bag.notes && <p className="laundry-note">“{bag.notes}”</p>}<DeclinedList bag={bag} rules={rules} />{bag.dueAt && <p className="laundry-items">Due back {stamp(bag.dueAt)}{bag.returnedAt ? ` · ${bag.sentToRoom ? 'sent to room' : 'returned'} ${stamp(bag.returnedAt)}` : ''}</p>}<StepList bag={bag} rules={rules} /></div>}
         </article>)}</div> : <Empty text={term || onlyDeclined ? 'No bag matches in this period. Try a longer period, like All time.' : 'No guest bags in this period.'} />}
         {shown.length > limit && <button type="button" className="text" onClick={() => setLimit(limit + PAGE)}>Show more ({shown.length - limit} left)</button>}
       </section>

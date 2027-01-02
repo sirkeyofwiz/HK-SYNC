@@ -11,7 +11,7 @@ const NEXT = { collected: ['received'], received: ['washing', 'ready'], washing:
 const STEP_BUTTON = { received: 'Received at laundry', washing: 'Start washing', ready: 'Ready', sent: 'Give to housekeeper for the room', returned: 'Returned to guest' };
 const TABS = [['open', 'All open'], ['overdue', 'Overdue'], ['collected', 'On the way'], ['received', 'At laundry'], ['washing', 'Washing'], ['ready', 'Ready'], ['out', 'Out for delivery'], ['returned', 'Sent to room']];
 // "Out for delivery" is only for bags handed out before that step and "Returned" were joined; it shows while there are any.
-const emptyForm = () => ({ room: '', service: 'wash_iron', speed: 'standard', stage: 'collected', collectedBy: '', items: {}, notes: '' });
+const emptyForm = () => ({ room: '', guestName: '', listNo: '', speed: 'standard', stage: 'collected', collectedBy: '', items: {}, notes: '' });
 const span = (ms) => { const minutes = Math.max(1, Math.round(Math.abs(ms) / 60000)); return minutes < 60 ? `${minutes} min` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}` : `${Math.round(minutes / 1440)} days`; };
 const isToday = (iso) => iso && new Date(iso).toDateString() === new Date().toDateString();
 
@@ -22,17 +22,35 @@ function Due({ bag, now }) {
   return <span className={`laundry-due ${left < 0 ? 'late' : left < 2 * 60 * 60 * 1000 ? 'soon' : ''}`}>{left < 0 ? `Overdue by ${span(left)}` : `Due ${when(bag.dueAt)} · in ${span(left)}`}</span>;
 }
 
-// The + / − counters for the items in a bag (used when logging a bag and when correcting one).
-// With `max` ({ Shirt: 2 }) only those items show, up to that many of each (used when declining).
-function ItemCounts({ items, rules, setItems, max = null }) {
-  const most = (item) => (max ? max[item] : 200);
+// The hotel's laundry list: who it is for, the service, then + / − for each piece. What is chosen is listed below it. A
+// piece without that service (N/A on the paper) does not show.
+function ItemPicker({ items, rules, setItems }) {
+  const [section, setSection] = useState(rules.list[0].section);
+  const [service, setService] = useState(Object.keys(rules.listServices)[0]);
+  const add = (key, by) => setItems((current) => { const next = { ...current, [key]: Math.max(0, Math.min(200, (current[key] || 0) + by)) }; if (!next[key]) delete next[key]; return next; });
+  const chosen = Object.entries(items).filter(([, count]) => count > 0);
+  const inSection = (part) => part.items.reduce((sum, item) => sum + Object.values(item.options).reduce((all, key) => all + (items[key] || 0), 0), 0);
+  const counter = (key, label) => <><button type="button" className="secondary" aria-label={`One less ${label}`} disabled={!items[key]} onClick={() => add(key, -1)}>−</button><b>{items[key] || 0}</b><button type="button" className="secondary" aria-label={`One more ${label}`} onClick={() => add(key, 1)}>+</button></>;
+  return <div className="laundry-picker">
+    <div className="segmented" role="group" aria-label="Who the pieces are for">{rules.list.map((part) => <button type="button" key={part.section} aria-pressed={section === part.section} className={section === part.section ? 'active' : ''} onClick={() => setSection(part.section)}>{part.section}{inSection(part) ? <span className="tab-count">{inSection(part)}</span> : null}</button>)}</div>
+    <div className="segmented" role="group" aria-label="Service">{Object.entries(rules.listServices).map(([key, label]) => <button type="button" key={key} aria-pressed={service === key} className={service === key ? 'active' : ''} onClick={() => setService(key)}>{label}</button>)}</div>
+    <div className="laundry-counts one laundry-list-pieces">{rules.list.find((part) => part.section === section).items.filter((item) => item.options[service]).map((item) => { const key = item.options[service]; return <div className={`laundry-count ${items[key] ? 'chosen' : ''}`} key={key}><span>{item.name}</span>{counter(key, key)}</div>; })}</div>
+    {chosen.length > 0 && <div className="laundry-chosen"><p className="laundry-label">Chosen pieces</p>
+      <div className="laundry-counts one">{chosen.map(([key]) => <div className="laundry-count chosen" key={key}><span>{key}</span>{counter(key, `${key}, chosen`)}</div>)}</div>
+    </div>}
+  </div>;
+}
+
+// The + / − counters for pieces in a bag, up to `max` ({ "Shirt": 2 }) of each (used when declining).
+function ItemCounts({ items, setItems, max }) {
+  const most = (item) => max[item];
   const count = (item, by) => setItems((current) => ({ ...current, [item]: Math.max(0, Math.min(most(item), (current[item] || 0) + by)) }));
-  return <div className="laundry-counts">{(max ? Object.keys(max) : rules.items).map((item) => <div className="laundry-count" key={item}><span>{item}{max ? <small className="muted"> of {max[item]}</small> : null}</span><button type="button" className="secondary" aria-label={`One less ${item}`} disabled={!items[item]} onClick={() => count(item, -1)}>−</button><b>{items[item] || 0}</b><button type="button" className="secondary" aria-label={`One more ${item}`} disabled={(items[item] || 0) >= most(item)} onClick={() => count(item, 1)}>+</button></div>)}</div>;
+  return <div className="laundry-counts one">{Object.keys(max).map((item) => <div className="laundry-count" key={item}><span>{item}<small className="muted"> of {max[item]}</small></span><button type="button" className="secondary" aria-label={`One less ${item}`} disabled={!items[item]} onClick={() => count(item, -1)}>−</button><b>{items[item] || 0}</b><button type="button" className="secondary" aria-label={`One more ${item}`} disabled={(items[item] || 0) >= most(item)} onClick={() => count(item, 1)}>+</button></div>)}</div>;
 }
 
 // Correct a bag that was logged wrong: room, service, Standard/Express, housekeeper, items, note.
 function EditBag({ bag, rules, save, cancel }) {
-  const [form, setForm] = useState(() => ({ room: bag.room, service: bag.service, speed: bag.speed, collectedBy: bag.collectedBy, items: { ...bag.items }, notes: bag.notes || '' }));
+  const [form, setForm] = useState(() => ({ room: bag.room, guestName: bag.guestName || '', listNo: bag.listNo || '', speed: bag.speed, collectedBy: bag.collectedBy, items: { ...bag.items }, notes: bag.notes || '' }));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const set = (key, value) => setForm((current) => ({ ...current, [key]: value }));
@@ -47,12 +65,13 @@ function EditBag({ bag, rules, save, cancel }) {
     <p className="kicker">EDIT BAG {bag.number}</p>
     <div className="laundry-form-row">
       <label>Room<input inputMode="numeric" value={form.room} onChange={(e) => set('room', e.target.value)} required /></label>
-      <label>Service<select value={form.service} onChange={(e) => set('service', e.target.value)}>{Object.entries(rules.services).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+      <label>Laundry list no.<input inputMode="numeric" maxLength={20} value={form.listNo} onChange={(e) => set('listNo', e.target.value)} /></label>
     </div>
+    <label>Guest name<input autoComplete="off" maxLength={80} value={form.guestName} onChange={(e) => set('guestName', e.target.value)} /></label>
     <div className="segmented laundry-speed-pick" role="group" aria-label="Speed">{Object.entries(rules.speeds).map(([key, label]) => <button type="button" key={key} aria-pressed={form.speed === key} className={form.speed === key ? 'active' : ''} onClick={() => set('speed', key)}>{label}</button>)}</div>
     <label>Housekeeper who brought it from the room<input list="laundry-hk" value={form.collectedBy} onChange={(e) => set('collectedBy', e.target.value)} required /></label>
     <p className="laundry-label">Items in the bag <b>{total ? `· ${plural(total, 'piece')}` : ''}</b></p>
-    <ItemCounts items={form.items} rules={rules} setItems={(update) => setForm((current) => ({ ...current, items: update(current.items) }))} />
+    <ItemPicker items={form.items} rules={rules} setItems={(update) => setForm((current) => ({ ...current, items: update(current.items) }))} />
     <label>Note<textarea rows={2} value={form.notes} onChange={(e) => set('notes', e.target.value)} /></label>
     {error && <p className="error-text" role="alert">{error}</p>}
     <div className="laundry-actions"><button className="primary" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button><button type="button" className="secondary" onClick={cancel} disabled={saving}>Cancel</button></div>
@@ -76,7 +95,7 @@ function DeclineForm({ bag, rules, save, cancel }) {
   };
   return <form className="laundry-edit laundry-decline" onSubmit={submit}>
     <div className="laundry-decline-head"><p className="kicker">WHICH PIECES DOES THE LAUNDRY DECLINE?</p><button type="button" className="text" onClick={() => setItems({ ...left })}>Whole bag</button></div>
-    <ItemCounts items={items} rules={rules} setItems={setItems} max={left} />
+    <ItemCounts items={items} setItems={setItems} max={left} />
     <label>Reason<select value={reason} onChange={(e) => setReason(e.target.value)} required><option value="">Choose the reason</option>{Object.entries(rules.declineReasons).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
     <label>Note{reason === 'other' ? '' : ' (optional)'}<textarea rows={2} maxLength={200} placeholder="e.g. hole in the left sleeve" value={note} onChange={(e) => setNote(e.target.value)} required={reason === 'other'} /></label>
     {error && <p className="error-text" role="alert">{error}</p>}
@@ -102,7 +121,7 @@ function BagCard({ bag, rules, now, focused, act, remove, update, decline, undoD
   if (editing) return <article ref={ref} className="laundry-bag editing"><EditBag bag={bag} rules={rules} cancel={() => setEditing(false)} save={async (form) => { await update(bag, form); setEditing(false); }} /></article>;
   return <article ref={ref} className={`laundry-bag ${bag.overdue ? 'late' : ''} ${focused ? 'focused' : ''}`}>
     <div className="laundry-bag-head">
-      <div><b>Room {bag.room}</b> <small className="muted">· bag {bag.number}</small></div>
+      <div><b>Room {bag.room}</b> <small className="muted">· {bag.guestName ? `${bag.guestName} · ` : ''}bag {bag.number}{bag.listNo ? ` · list no. ${bag.listNo}` : ''}</small></div>
       <span className={`laundry-speed ${bag.speed}`}>{bag.speed === 'express' ? <><Icon name="alert" size={14} />Express</> : 'Standard'}</span>
     </div>
     <p className="laundry-items">{rules.services[bag.service]} · <b>{plural(bag.pieces, 'piece')}</b>: {itemList(bag.items)}</p>
@@ -140,15 +159,16 @@ function NewBag({ rules, create }) {
     <div className="panel-title"><div><p className="kicker">LOG A BAG</p><h3>New guest bag</h3></div></div>
     <div className="laundry-form-row">
       <label>Room<input inputMode="numeric" placeholder="214" value={form.room} onChange={(e) => set('room', e.target.value)} required /></label>
-      <label>Service<select value={form.service} onChange={(e) => set('service', e.target.value)}>{Object.entries(rules.services).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+      <label>Laundry list no. (optional)<input inputMode="numeric" maxLength={20} placeholder="4245" value={form.listNo} onChange={(e) => set('listNo', e.target.value)} /></label>
     </div>
+    <label>Guest name (optional)<input autoComplete="off" maxLength={80} value={form.guestName} onChange={(e) => set('guestName', e.target.value)} /></label>
     <p className="laundry-label">Standard or Express?</p>
     <div className="segmented laundry-speed-pick" role="group" aria-label="Speed">{Object.entries(rules.speeds).map(([key, label]) => <button type="button" key={key} aria-pressed={form.speed === key} className={form.speed === key ? 'active' : ''} onClick={() => set('speed', key)}>{label}<small> · back in {rules.dueHours[key]} h</small></button>)}</div>
     <p className="laundry-label">Where is the bag now?</p>
     <div className="segmented" role="group" aria-label="Where is the bag now">{[['collected', 'Collected from room'], ['received', 'Received at laundry']].map(([key, label]) => <button type="button" key={key} aria-pressed={form.stage === key} className={form.stage === key ? 'active' : ''} onClick={() => set('stage', key)}>{label}</button>)}</div>
     <label>Housekeeper who brought it from the room<input list="laundry-hk" placeholder="Name" value={form.collectedBy} onChange={(e) => set('collectedBy', e.target.value)} required /></label>
     <p className="laundry-label">Items in the bag <b>{total ? `· ${plural(total, 'piece')}` : ''}</b></p>
-    <ItemCounts items={form.items} rules={rules} setItems={(update) => setForm((current) => ({ ...current, items: update(current.items) }))} />
+    <ItemPicker items={form.items} rules={rules} setItems={(update) => setForm((current) => ({ ...current, items: update(current.items) }))} />
     <label>Note (optional)<textarea rows={2} placeholder="e.g. stain on the white shirt, no starch" value={form.notes} onChange={(e) => set('notes', e.target.value)} /></label>
     {error && <p className="error-text" role="alert">{error}</p>}
     <button className="primary" disabled={saving}><Icon name="plus" />{saving ? 'Saving…' : 'Log bag'}</button>
@@ -225,7 +245,7 @@ export function Laundry({ request, saveExport, me, roster = [], tick = 0, focusI
   if (!data) return <><div className="heading"><div><h2>Guest laundry</h2></div></div><Empty text="Loading Guest laundry…" /></>;
   const open = bags.filter((bag) => bag.status !== 'returned');
   const term = search.trim().toLowerCase();
-  const shown = bags.filter((bag) => (tab === 'open' ? bag.status !== 'returned' : tab === 'overdue' ? bag.overdue : bag.status === tab) && (!term || `${bag.room} ${bag.number} ${bag.collectedBy} ${bag.deliveredBy || ''}`.toLowerCase().includes(term)))
+  const shown = bags.filter((bag) => (tab === 'open' ? bag.status !== 'returned' : tab === 'overdue' ? bag.overdue : bag.status === tab) && (!term || `${bag.room} ${bag.number} ${bag.guestName || ''} ${bag.listNo || ''} ${bag.collectedBy} ${bag.deliveredBy || ''}`.toLowerCase().includes(term)))
     .sort((a, b) => (tab === 'returned' ? String(b.returnedAt).localeCompare(String(a.returnedAt)) : (Number(b.overdue) - Number(a.overdue)) || (a.speed === b.speed ? 0 : a.speed === 'express' ? -1 : 1) || String(a.dueAt || '9').localeCompare(String(b.dueAt || '9'))));
   const create = async (form) => { const result = await request('/laundry/bags', { method: 'POST', body: JSON.stringify(form) }); setMessage(`Bag ${result.bag.number} for room ${result.bag.room} logged.`); await load(); };
   const act = async (bag, to, hkName) => { try { await request(`/laundry/bags/${bag.id}/step`, { method: 'POST', body: JSON.stringify({ to, hkName }) }); await load(); } catch (problem) { setMessage(problem.message); } };
@@ -250,7 +270,7 @@ export function Laundry({ request, saveExport, me, roster = [], tick = 0, focusI
       <NewBag rules={data.rules} create={create} />
       <section className="panel laundry-list">
         <div className="segmented laundry-tabs" role="tablist" aria-label="Bags">{TABS.filter(([key]) => key !== 'out' || counts.out > 0 || tab === 'out').map(([key, label]) => <button type="button" role="tab" key={key} aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label} <span className="tab-count">{counts[key]}</span></button>)}</div>
-        <label className="quick-search-field"><Icon name="search" size={18} /><input type="search" placeholder="Room, bag no. or housekeeper" aria-label="Search bags" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
+        <label className="quick-search-field"><Icon name="search" size={18} /><input type="search" placeholder="Room, guest, list no. or housekeeper" aria-label="Search bags" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
         {shown.length ? <div className="laundry-bags">{shown.map((bag) => <BagCard key={bag.id} bag={bag} rules={data.rules} now={now} focused={bag.id === focusId} act={act} remove={remove} update={update} decline={decline} undoDecline={undoDecline} canDelete={data.canDelete} meId={me.id} />)}</div>
           : <Empty text={tab === 'open' && !term ? 'No guest bags right now. Log one when you collect it from a room.' : 'No bags here.'} />}
       </section>
